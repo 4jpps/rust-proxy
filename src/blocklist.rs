@@ -39,6 +39,7 @@ pub struct NetSet {
 }
 
 impl NetSet {
+    /// Builds a set from arbitrary networks. Overlapping/adjacent ranges are merged first so lookups can binary-search.
     pub fn from_nets(nets: Vec<IpNet>) -> Self {
         let mut set = NetSet::default();
         for net in IpNet::aggregate(&nets) {

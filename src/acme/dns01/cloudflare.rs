@@ -11,6 +11,7 @@ use super::{ApiErrorMessage, Dns01Error, DnsProvider, DnsZone, join_api_errors};
 
 const DEFAULT_BASE_URL: &str = "https://api.cloudflare.com/client/v4";
 
+/// Envelope of a Cloudflare list response (`result` is a vector).
 #[derive(Debug, Deserialize)]
 struct CfListResponse<T> {
     #[allow(dead_code)]
@@ -18,6 +19,7 @@ struct CfListResponse<T> {
     result: Vec<T>,
 }
 
+/// Envelope of a Cloudflare single-object response (`result` is absent on failure).
 #[derive(Debug, Deserialize)]
 struct CfSingleResponse<T> {
     success: bool,
@@ -26,17 +28,20 @@ struct CfSingleResponse<T> {
     errors: Vec<ApiErrorMessage>,
 }
 
+/// A Cloudflare zone: its ID and apex name.
 #[derive(Debug, Deserialize)]
 struct CfZone {
     id: String,
     name: String,
 }
 
+/// The only field used from a created TXT record: its ID, for later deletion.
 #[derive(Debug, Deserialize)]
 struct CfDnsRecord {
     id: String,
 }
 
+/// Cloudflare DNS-01 provider; authenticates with an API token.
 pub struct CloudflareDns01 {
     http: reqwest::Client,
     api_token: String,
@@ -44,6 +49,7 @@ pub struct CloudflareDns01 {
 }
 
 impl CloudflareDns01 {
+    /// Creates a provider that talks to the real Cloudflare API.
     pub fn new(http: reqwest::Client, api_token: String) -> Self {
         Self {
             http,

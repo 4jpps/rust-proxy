@@ -19,6 +19,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use crate::state::AppState;
 
+/// Serves the admin router on one address. Handlers can see the client's socket address (needed for per-IP login throttling and audit logs).
 async fn serve_one(ip: IpAddr, port: u16, state: AppState) -> anyhow::Result<()> {
     let addr = SocketAddr::from((ip, port));
     let router = routes::build_router(state);

@@ -21,13 +21,18 @@ use tokio::sync::Mutex;
 use crate::nftables::{self, DiffLine, Overrides};
 use crate::state::AppState;
 
+/// How long a health result is reused, so frequent polling doesn't repeat the checks.
 const CACHE_FOR: Duration = Duration::from_secs(5);
 /// The sync loop runs at least every 5 minutes; three missed rounds is stale.
 const FIREWALL_STALE_AFTER: Duration = Duration::from_secs(15 * 60);
+/// Certificates expiring sooner than this many days fail the check.
 const CERT_FAIL_DAYS: i64 = 7;
+/// Fails when free disk space on the database volume drops below this percentage.
 const DISK_FAIL_PERCENT: f64 = 5.0;
+/// Fails when open file descriptors exceed this percentage of the process limit.
 const FD_FAIL_PERCENT: f64 = 90.0;
 
+/// Result of one health check: name, pass/fail and a short human-readable detail.
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     pub name: &'static str,
@@ -35,6 +40,7 @@ pub struct Check {
     pub detail: String,
 }
 
+/// Full health report: overall `status` ("ok" only if every check passes), version and the individual checks.
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthReport {
     pub status: &'static str,
@@ -42,6 +48,7 @@ pub struct HealthReport {
     pub checks: Vec<Check>,
 }
 
+/// Small constructor for `Check`.
 fn check(name: &'static str, ok: bool, detail: impl Into<String>) -> Check {
     Check {
         name,
@@ -50,6 +57,7 @@ fn check(name: &'static str, ok: bool, detail: impl Into<String>) -> Check {
     }
 }
 
+/// `GET /healthz`: health report as JSON, 200 if all checks pass and 503 otherwise. Results are cached for a few seconds.
 pub async fn healthz(State(state): State<AppState>) -> Response {
     static CACHE: OnceLock<Mutex<Option<(Instant, HealthReport)>>> = OnceLock::new();
     let mut cached = CACHE.get_or_init(|| Mutex::new(None)).lock().await;
@@ -69,6 +77,7 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
     (code, Json(report)).into_response()
 }
 
+/// Runs every health check and assembles the report.
 pub async fn report(state: &AppState) -> HealthReport {
     let mut checks = vec![
         database(state).await,
@@ -105,6 +114,7 @@ pub async fn report(state: &AppState) -> HealthReport {
     }
 }
 
+/// Database is reachable: runs `SELECT 1` with a 2-second timeout.
 async fn database(state: &AppState) -> Check {
     let q = sqlx::query_scalar::<_, i64>("SELECT 1").fetch_one(state.db());
     match tokio::time::timeout(Duration::from_secs(2), q).await {
@@ -114,6 +124,7 @@ async fn database(state: &AppState) -> Check {
     }
 }
 
+/// Firewall was applied successfully and recently (the sync loop should run at least every few minutes).
 fn firewall(s: &nftables::FirewallStatus, now: chrono::DateTime<chrono::Utc>) -> Check {
     let Some(attempt) = s.last_attempt_at else {
         return check("firewall", false, "not applied yet");
@@ -132,6 +143,7 @@ fn firewall(s: &nftables::FirewallStatus, now: chrono::DateTime<chrono::Utc>) ->
     }
 }
 
+/// Certificates: fails if the nearest expiry is under `CERT_FAIL_DAYS` days away.
 fn certificates(state: &AppState) -> Check {
     let certs = state.certs();
     let Some(soonest) = certs.values().map(|c| c.not_after).min() else {
@@ -219,6 +231,7 @@ fn file_descriptors() -> Check {
     }
 }
 
+/// Response of the firewall preview endpoints: diff between the live ruleset and what would be generated now.
 #[derive(Debug, Serialize)]
 pub struct FirewallPreview {
     /// False when the generated ruleset matches what was last applied.
@@ -253,6 +266,7 @@ pub async fn firewall_preview_post(
     preview(&state, peer, overrides).await
 }
 
+/// Builds the ruleset (with any what-if overrides), diffs it against the last applied one and checks that the caller could still reach the admin port. Never applies anything.
 async fn preview(state: &AppState, peer: SocketAddr, overrides: Overrides) -> Response {
     let ruleset = match nftables::build_ruleset_with(state, &overrides).await {
         Ok(r) => r,

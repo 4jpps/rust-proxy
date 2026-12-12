@@ -89,6 +89,7 @@ fn write_pass_revalidation(out: &mut String, port_rules: &[PortRule], blocks: &N
     );
 }
 
+/// Returns the nftables protocol keyword and port expression (single port or range) for a port rule.
 fn proto_and_ports(rule: &PortRule) -> (&'static str, String) {
     let proto = match rule.protocol {
         Protocol::Tcp => "tcp",
@@ -111,6 +112,7 @@ pub fn pass_set_logins(blocks: &NftBlocks) -> Vec<Uuid> {
     logins
 }
 
+/// Name of the nftables table that holds the proxy's firewall rules.
 pub const TABLE_NAME: &str = "rust_proxy";
 
 /// `expose_admin_port` is the already-resolved effective value (config.toml's

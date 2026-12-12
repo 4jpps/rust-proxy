@@ -21,12 +21,18 @@ use serde_json::{Value, json};
 
 use crate::state::AppState;
 
+/// Default TrustBridge (client-certificate CA) server used when none is configured.
 pub const DEFAULT_URL: &str = "https://pki.jpps.us";
+/// Largest TrustBridge response read, in bytes.
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// Longest accepted org token.
 const MAX_TOKEN_LEN: usize = 256;
+/// Longest accepted certificate common name.
 const MAX_CN_LEN: usize = 128;
+/// Longest certificate validity, in days, that may be requested.
 const MAX_DAYS: u32 = 3650;
 
+/// Error returned by these endpoints: an HTTP status and a message, rendered as `{"error": ...}`.
 pub struct TbError(StatusCode, String);
 
 impl TbError {
@@ -81,6 +87,7 @@ pub fn validate_serial(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the org token: 1-256 printable ASCII characters, no spaces.
 fn validate_token(raw: &str) -> Result<String, String> {
     let t = raw.trim();
     if t.is_empty() || t.len() > MAX_TOKEN_LEN || !t.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
@@ -91,6 +98,7 @@ fn validate_token(raw: &str) -> Result<String, String> {
     Ok(t.to_string())
 }
 
+/// Checks a certificate common name: not empty, within the length limit, no control characters.
 fn validate_common_name(raw: &str) -> Result<String, String> {
     let cn = raw.trim();
     if cn.is_empty() || cn.chars().count() > MAX_CN_LEN || cn.chars().any(char::is_control) {
@@ -101,6 +109,7 @@ fn validate_common_name(raw: &str) -> Result<String, String> {
     Ok(cn.to_string())
 }
 
+/// Shared HTTP client for TrustBridge calls. Redirects are never followed so the org token can't be sent to another host.
 fn http() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
@@ -113,11 +122,13 @@ fn http() -> &'static reqwest::Client {
     })
 }
 
+/// Stored TrustBridge URL and org token.
 struct Settings {
     url: String,
     token: String,
 }
 
+/// Loads the stored settings, or the default URL with no token if none were saved.
 async fn load_settings(state: &AppState) -> Result<Settings, TbError> {
     let (url, token) = crate::db::load_trustbridge_settings(state.db())
         .await?
@@ -184,6 +195,7 @@ async fn call(
     Err(TbError(out, message))
 }
 
+/// Builds the settings JSON; reports only whether a token is set, never the token.
 async fn settings_body(state: &AppState) -> Result<Value, TbError> {
     let settings = load_settings(state).await?;
     let token_set = !settings.token.is_empty();
@@ -205,10 +217,12 @@ async fn settings_body(state: &AppState) -> Result<Value, TbError> {
     }))
 }
 
+/// `GET /api/trustbridge`: current settings (token not included).
 pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Value>, TbError> {
     Ok(Json(settings_body(&state).await?))
 }
 
+/// Body of `PUT /api/trustbridge`; each field is optional.
 #[derive(Deserialize)]
 pub struct PutSettings {
     /// Absent keeps the current URL; empty resets to the default.
@@ -220,6 +234,7 @@ pub struct PutSettings {
     required_org_id: Option<String>,
 }
 
+/// Checks an org id: 3-64 letters, digits, `-` or `_`.
 fn validate_org_id(s: &str) -> Result<String, String> {
     let ok = (3..=64).contains(&s.len())
         && s.chars()
@@ -231,6 +246,7 @@ fn validate_org_id(s: &str) -> Result<String, String> {
     }
 }
 
+/// `PUT /api/trustbridge`: updates the URL, token and/or required org id. The org lock takes effect immediately for new client-certificate requests.
 pub async fn put_settings(
     State(state): State<AppState>,
     Json(body): Json<PutSettings>,
@@ -264,18 +280,21 @@ pub async fn put_settings(
     Ok(Json(settings_body(&state).await?))
 }
 
+/// `GET /api/trustbridge/certs`: lists this org's client certificates, fetched from TrustBridge.
 pub async fn list_certs(State(state): State<AppState>) -> Result<Json<Value>, TbError> {
     Ok(Json(
         call(&state, reqwest::Method::GET, "/api/v1/org/certs", None).await?,
     ))
 }
 
+/// Body of the create-certificate request: common name and optional validity in days.
 #[derive(Deserialize)]
 pub struct CreateCert {
     common_name: String,
     days: Option<u32>,
 }
 
+/// Asks TrustBridge to issue a client certificate. The reply includes the private key and password, so it is sent with `Cache-Control: no-store` and never stored here.
 pub async fn create_cert(
     State(state): State<AppState>,
     Json(body): Json<CreateCert>,
@@ -306,6 +325,7 @@ pub async fn create_cert(
         .into_response())
 }
 
+/// Revokes a certificate by serial via TrustBridge, then drops cached OCSP verdicts so the revocation takes effect at once.
 pub async fn revoke_cert(
     State(state): State<AppState>,
     Path(serial): Path<String>,

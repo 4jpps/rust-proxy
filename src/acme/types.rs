@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The ACME server's directory: the URLs of the endpoints this client uses (RFC 8555 section 7.1.1).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Directory {
     #[serde(rename = "newNonce")]
@@ -15,6 +16,7 @@ pub struct Directory {
     pub new_order: String,
 }
 
+/// Body of the new-account request.
 #[derive(Debug, Clone, Serialize)]
 pub struct NewAccountPayload {
     #[serde(rename = "termsOfServiceAgreed")]
@@ -22,6 +24,7 @@ pub struct NewAccountPayload {
     pub contact: Vec<String>,
 }
 
+/// What a certificate is for; this client only uses type `dns` (a domain name).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Identifier {
     #[serde(rename = "type")]
@@ -30,6 +33,7 @@ pub struct Identifier {
 }
 
 impl Identifier {
+    /// Builds a DNS identifier for `domain`.
     pub fn dns(domain: impl Into<String>) -> Self {
         Self {
             typ: "dns".to_string(),
@@ -38,11 +42,13 @@ impl Identifier {
     }
 }
 
+/// Body of the new-order request: the identifiers to certify.
 #[derive(Debug, Clone, Serialize)]
 pub struct NewOrderPayload {
     pub identifiers: Vec<Identifier>,
 }
 
+/// An order: its status, the authorizations to complete, the URL to finalize at, and the certificate URL once issued.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Order {
     pub status: OrderStatus,
@@ -51,6 +57,7 @@ pub struct Order {
     pub certificate: Option<String>,
 }
 
+/// Order status values (RFC 8555 section 7.1.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OrderStatus {
@@ -61,6 +68,7 @@ pub enum OrderStatus {
     Invalid,
 }
 
+/// An authorization: the identifier it proves control of, its status and the challenges offered.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Authorization {
     /// Per RFC 8555 §7.1.4, a wildcard identifier's `value` here is
@@ -76,6 +84,7 @@ pub struct Authorization {
     pub challenges: Vec<Challenge>,
 }
 
+/// Authorization status values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthorizationStatus {
@@ -87,6 +96,7 @@ pub enum AuthorizationStatus {
     Revoked,
 }
 
+/// One challenge (for example `dns-01`) the server offers for an authorization, with its URL and token.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Challenge {
     #[serde(rename = "type")]
@@ -100,6 +110,7 @@ pub struct Challenge {
     pub token: String,
 }
 
+/// Challenge status values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChallengeStatus {
@@ -109,11 +120,13 @@ pub enum ChallengeStatus {
     Invalid,
 }
 
+/// Body of the finalize request: the base64url-encoded CSR.
 #[derive(Debug, Clone, Serialize)]
 pub struct FinalizePayload {
     pub csr: String,
 }
 
+/// An ACME problem document (RFC 7807): the error returned by the server.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Problem {
     #[serde(rename = "type")]

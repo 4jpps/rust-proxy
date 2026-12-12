@@ -36,6 +36,7 @@ pub use namecheap::NamecheapDns01;
 pub use rfc2136::Rfc2136Dns01;
 pub use route53::Route53Dns01;
 
+/// Errors from DNS provider calls.
 #[derive(Debug, Error)]
 pub enum Dns01Error {
     #[error("HTTP error talking to the DNS provider: {0}")]
@@ -144,6 +145,7 @@ pub(crate) fn xml_text_piece(event: &quick_xml::events::Event) -> Option<String>
     }
 }
 
+/// Joins provider error messages into one line, or "unknown error" if there are none.
 pub(crate) fn join_api_errors<'a>(messages: impl IntoIterator<Item = &'a str>) -> String {
     let joined = messages.into_iter().collect::<Vec<_>>().join("; ");
     if joined.is_empty() {

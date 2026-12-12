@@ -44,8 +44,10 @@ const MAX_FAILS: u32 = 10;
 const FAIL_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// Most passes kept at once; the oldest goes first past this.
 const MAX_PASSES: usize = 200;
+/// Largest sign-in request body accepted, in bytes.
 const MAX_BODY: usize = 4096;
 
+/// A live mobile pass: which Login list and user it was granted under, the phone's name and IP, and when it was granted and expires.
 #[derive(Debug, Clone, Serialize)]
 pub struct Pass {
     pub login_list: Uuid,
@@ -135,6 +137,7 @@ impl PassStore {
         out
     }
 
+    /// Ends all passes.
     pub fn clear(&self) {
         self.passes
             .lock()
@@ -167,6 +170,7 @@ impl PassStore {
         true
     }
 
+    /// Clears an IP's failed-attempt count after a successful sign-in.
     fn succeeded(&self, ip: IpAddr) {
         self.failures
             .lock()
@@ -175,6 +179,7 @@ impl PassStore {
     }
 }
 
+/// JSON body of a sign-in request.
 #[derive(Deserialize)]
 struct SignIn {
     username: String,
@@ -283,6 +288,7 @@ pub async fn handle(
     )
 }
 
+/// Builds a JSON response with the given status.
 fn json(status: StatusCode, v: serde_json::Value) -> Response<BoxBody<Bytes, hyper::Error>> {
     Response::builder()
         .status(status)

@@ -1,3 +1,9 @@
+//! RustProxy daemon entry point.
+//! !
+//! !Parses the command line and either runs a one-shot subcommand (`hash-password`,
+//! !`backup-and-compact`, `check`) or starts the long-running service: logging, state bootstrap,
+//! !then the proxy listeners, admin API, firewall and hosting sync loops and certificate renewal,
+//! !all running side by side until one of them fails.
 mod acme;
 mod api;
 mod blocklist;
@@ -18,6 +24,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+/// Command-line arguments. With no subcommand the daemon runs.
 #[derive(Parser, Debug)]
 #[command(name = "rust-proxy", about = "Lightweight L7 reverse proxy daemon")]
 struct Args {
@@ -28,6 +35,7 @@ struct Args {
     command: Option<Command>,
 }
 
+/// One-shot administration subcommands; each runs and exits without starting the daemon.
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Hashes a password with argon2 for `admin.admin_password_hash` in
@@ -63,6 +71,7 @@ enum Command {
     },
 }
 
+/// Starts the daemon, or runs the chosen subcommand and exits.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();

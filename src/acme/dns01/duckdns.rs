@@ -20,9 +20,12 @@ use async_trait::async_trait;
 
 use super::{Dns01Error, DnsProvider, DnsZone};
 
+/// DuckDNS update endpoint.
 const DEFAULT_BASE_URL: &str = "https://www.duckdns.org/update";
+/// DuckDNS only serves names under this apex domain.
 const APEX: &str = "duckdns.org";
 
+/// DuckDNS DNS-01 provider; authenticates with an account token.
 pub struct DuckDnsDns01 {
     http: reqwest::Client,
     token: String,
@@ -30,6 +33,7 @@ pub struct DuckDnsDns01 {
 }
 
 impl DuckDnsDns01 {
+    /// Creates a provider that talks to the real DuckDNS API.
     pub fn new(http: reqwest::Client, token: String) -> Self {
         Self {
             http,

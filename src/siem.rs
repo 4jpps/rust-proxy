@@ -29,6 +29,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::config::{SiemConfig, SiemMessageFormat, SiemProtocol, SyslogFormat};
 
+/// Kinds of events that can be forwarded; each can be switched on separately in the SIEM settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     /// One event per proxied request (high volume, opt-in).
@@ -44,6 +45,7 @@ pub enum Category {
 }
 
 impl Category {
+    /// The category's name as written in the settings.
     pub fn name(self) -> &'static str {
         match self {
             Category::Access => "access",
@@ -54,6 +56,7 @@ impl Category {
         }
     }
 
+    /// This category's bit in the enabled-categories bitmask.
     fn bit(self) -> u8 {
         1 << (self as u8)
     }
@@ -69,6 +72,7 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// The severity's name in the output.
     fn name(self) -> &'static str {
         match self {
             Severity::Error => "error",
@@ -78,6 +82,7 @@ impl Severity {
         }
     }
 
+    /// CEF severity number for this level.
     fn cef(self) -> u8 {
         match self {
             Severity::Error => 7,
@@ -88,17 +93,25 @@ impl Severity {
     }
 }
 
+/// Longest value kept for one field; longer values are cut and end in `...`.
 const MAX_VALUE_LEN: usize = 1024;
+/// Timeout for connecting and for each write to the collector.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest wait between reconnect attempts to the collector.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// UDP sockets are re-created this often so DNS changes of the collector are picked up.
 const UDP_REFRESH: Duration = Duration::from_secs(300);
 
+/// Counters shown in the UI: events sent, dropped (queue full) and send errors.
 static SENT: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static ERRORS: AtomicU64 = AtomicU64::new(0);
+/// Message of the most recent send error.
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// The active forwarding sink, or none when SIEM export is off. Swapped atomically when settings change.
 static SINK: ArcSwapOption<Sink> = ArcSwapOption::const_empty();
 
+/// Forwarding counters and state for the UI/API.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Stats {
     pub active: bool,
@@ -108,6 +121,7 @@ pub struct Stats {
     pub last_error: Option<String>,
 }
 
+/// Current forwarding statistics.
 pub fn stats() -> Stats {
     Stats {
         active: SINK.load().is_some(),
@@ -118,6 +132,7 @@ pub fn stats() -> Stats {
     }
 }
 
+/// Counts an error and remembers its message.
 fn record_error(msg: String) {
     ERRORS.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut g) = LAST_ERROR.lock() {
@@ -125,6 +140,7 @@ fn record_error(msg: String) {
     }
 }
 
+/// How events are rendered: syslog framing, body format, app name and host name.
 struct FormatCfg {
     facility: u8,
     syslog: SyslogFormat,
@@ -133,6 +149,7 @@ struct FormatCfg {
     hostname: String,
 }
 
+/// Running sink: a queue feeding the sender task, plus format and enabled categories. Dropping it stops the sender task.
 struct Sink {
     tx: mpsc::Sender<String>,
     fmt: FormatCfg,
@@ -149,6 +166,7 @@ impl Drop for Sink {
 }
 
 impl Sink {
+    /// Builds a sink from the settings (selected categories, formats, sender task).
     fn new(cfg: &SiemConfig, tx: mpsc::Sender<String>) -> Result<Self, String> {
         let mut categories = 0u8;
         for c in &cfg.categories {
@@ -199,6 +217,7 @@ impl Sink {
     }
 }
 
+/// The machine's host name for syslog headers, or `-` if it can't be read.
 fn local_hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
@@ -261,6 +280,7 @@ pub fn apply(cfg: &SiemConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// TLS client settings for the collector: public roots plus an optional CA file from the settings.
 fn tls_config(cfg: &SiemConfig) -> Result<Arc<rustls::ClientConfig>, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -289,6 +309,7 @@ fn tls_config(cfg: &SiemConfig) -> Result<Arc<rustls::ClientConfig>, String> {
     ))
 }
 
+/// A live connection to the collector.
 enum Conn {
     Udp(tokio::net::UdpSocket, std::time::Instant),
     Tcp(tokio::net::TcpStream),
@@ -296,6 +317,7 @@ enum Conn {
 }
 
 impl Conn {
+    /// Sends one line: as a single datagram for UDP, or newline-terminated for TCP and TLS.
     async fn send(&mut self, line: &str) -> std::io::Result<()> {
         match self {
             Conn::Udp(sock, _) => sock.send(line.as_bytes()).await.map(|_| ()),
@@ -304,6 +326,7 @@ impl Conn {
         }
     }
 
+    /// True for a UDP socket older than `UDP_REFRESH`.
     fn stale(&self) -> bool {
         matches!(self, Conn::Udp(_, at) if at.elapsed() > UDP_REFRESH)
     }
@@ -317,11 +340,13 @@ impl Conn {
         }
     }
 
+    /// True if this is a UDP connection.
     fn is_udp(&self) -> bool {
         matches!(self, Conn::Udp(..))
     }
 }
 
+/// Writes one line followed by a newline (the framing TCP/TLS collectors expect) and flushes.
 async fn write_framed<W: tokio::io::AsyncWrite + Unpin>(
     w: &mut W,
     line: &str,
@@ -333,6 +358,7 @@ async fn write_framed<W: tokio::io::AsyncWrite + Unpin>(
     w.flush().await
 }
 
+/// Resolves the collector address and connects using the configured protocol (UDP, TCP or TLS).
 async fn connect(cfg: &SiemConfig, tls: &Option<TlsConnector>) -> Result<Conn, String> {
     let target = format!("{}:{}", cfg.host.trim(), cfg.port);
     let addr = tokio::net::lookup_host(&target)
@@ -376,6 +402,7 @@ async fn connect(cfg: &SiemConfig, tls: &Option<TlsConnector>) -> Result<Conn, S
     }
 }
 
+/// Sender task: takes formatted lines from the queue and delivers them, reconnecting with exponential backoff (up to `MAX_BACKOFF`) when the collector is unreachable.
 async fn run_sender(cfg: SiemConfig, mut rx: mpsc::Receiver<String>, tls: Option<TlsConnector>) {
     let mut conn: Option<Conn> = None;
     let mut backoff = Duration::from_secs(1);
@@ -442,7 +469,9 @@ async fn run_sender(cfg: SiemConfig, mut rx: mpsc::Receiver<String>, tls: Option
     }
 }
 
+/// JSON keys the event itself uses; a field with one of these names is renamed with a `field_` prefix in JSON output.
 const RESERVED_JSON_KEYS: [&str; 5] = ["event", "category", "severity", "message", "app"];
+/// Field names containing any of these (case-insensitive) have their values replaced by `[redacted]` in every output format, so credentials can't leak into the log stream.
 const SECRET_KEY_HINTS: [&str; 10] = [
     "password",
     "passwd",
@@ -456,11 +485,13 @@ const SECRET_KEY_HINTS: [&str; 10] = [
     "private",
 ];
 
+/// True if the field name looks like it holds a secret.
 fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     SECRET_KEY_HINTS.iter().any(|h| k.contains(h))
 }
 
+/// Makes a value safe for one log line: control characters become spaces and the length is capped.
 fn clean(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(MAX_VALUE_LEN));
     for ch in s.chars() {
@@ -473,6 +504,7 @@ fn clean(s: &str) -> String {
     out
 }
 
+/// Final value for a field: redacted if the name looks secret, otherwise cleaned.
 fn field_value(key: &str, value: &str) -> String {
     if is_secret_key(key) {
         "[redacted]".into()
@@ -481,6 +513,7 @@ fn field_value(key: &str, value: &str) -> String {
     }
 }
 
+/// Quotes a value for key=value output when it contains spaces, quotes, `=` or backslashes.
 fn kv_quote(v: &str) -> String {
     if !v.is_empty() && !v.contains([' ', '"', '=', '\\']) {
         return v.to_string();
@@ -488,14 +521,17 @@ fn kv_quote(v: &str) -> String {
     format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// Escapes a CEF header field (backslash and pipe).
 fn cef_header_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('|', "\\|")
 }
 
+/// Escapes a CEF extension value (backslash and equals sign).
 fn cef_ext_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('=', "\\=")
 }
 
+/// Maps common field names to their CEF extension keys.
 fn cef_key(key: &str) -> &str {
     match key {
         "client_ip" | "src_ip" => "src",
@@ -510,6 +546,7 @@ fn cef_key(key: &str) -> &str {
     }
 }
 
+/// Renders the event body in the configured format (key=value, JSON or CEF).
 fn format_body(
     fmt: &FormatCfg,
     cat: Category,
@@ -574,6 +611,7 @@ fn format_body(
     }
 }
 
+/// Wraps the body in the syslog header (RFC 5424 or RFC 3164 as configured) with priority computed from facility and severity.
 fn format_event(
     fmt: &FormatCfg,
     ts: DateTime<Utc>,

@@ -8,10 +8,12 @@ use super::routes::ApiError;
 use crate::config::DefaultSite;
 use crate::state::AppState;
 
+/// `GET /api/default-site`: what the proxy answers for requests that match no host.
 pub async fn get_default_site(State(state): State<AppState>) -> Json<DefaultSite> {
     Json((*state.default_site()).clone())
 }
 
+/// `PUT /api/default-site`: validates and saves the default-site setting; it takes effect immediately.
 pub async fn put_default_site(
     State(state): State<AppState>,
     Json(mut body): Json<DefaultSite>,

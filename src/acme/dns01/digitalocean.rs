@@ -18,6 +18,7 @@ use super::{
     ApiErrorMessage, Dns01Error, DnsProvider, DnsZone, join_api_errors, relative_record_name,
 };
 
+/// Response body of creating a record: the new record's details.
 const DEFAULT_BASE_URL: &str = "https://api.digitalocean.com/v2";
 
 #[derive(Debug, Deserialize)]
@@ -25,11 +26,13 @@ struct DoRecordResponse {
     domain_record: DoRecord,
 }
 
+/// The only field we use from a DigitalOcean record: its numeric ID, needed to delete it later.
 #[derive(Debug, Deserialize)]
 struct DoRecord {
     id: u64,
 }
 
+/// DigitalOcean DNS-01 provider; holds the HTTP client, API token and base URL (overridable in tests).
 pub struct DigitalOceanDns01 {
     http: reqwest::Client,
     api_token: String,
@@ -37,6 +40,7 @@ pub struct DigitalOceanDns01 {
 }
 
 impl DigitalOceanDns01 {
+    /// Creates a provider that talks to the real DigitalOcean API.
     pub fn new(http: reqwest::Client, api_token: String) -> Self {
         Self {
             http,

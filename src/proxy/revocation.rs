@@ -28,12 +28,18 @@ use std::time::{Duration, Instant};
 use ring::{digest, signature};
 use sqlx::SqlitePool;
 
+/// The TrustBridge intermediate CA certificate, embedded at build time. OCSP answers are only accepted if signed by it.
 const TRUSTBRIDGE_INTERMEDIATE_PEM: &str = include_str!("trustbridge_intermediate.crt");
 
+/// Public OCSP responder used unless `RUST_PROXY_OCSP_URL` overrides it.
 pub const DEFAULT_OCSP_URL: &str = "https://ocsp.pki.jpps.us";
+/// How long a "good" answer is cached before the responder is asked again.
 const GOOD_TTL: Duration = Duration::from_secs(300);
+/// How long an "unavailable" result is cached (a short retry delay).
 const UNAVAILABLE_TTL: Duration = Duration::from_secs(30);
+/// Per-query timeout, so a slow responder cannot stall a TLS request for long.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Most cached verdicts kept; the cache is pruned or cleared past this.
 const CACHE_MAX: usize = 4096;
 
 // AlgorithmIdentifier { sha1, NULL }
@@ -43,6 +49,7 @@ const SHA1_ALG_ID: &[u8] = &[
 // OID ecdsa-with-SHA256
 const ECDSA_SHA256_OID: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02];
 
+/// Outcome of an OCSP query for one certificate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Good,
@@ -58,6 +65,7 @@ pub struct Issuer {
 }
 
 impl Issuer {
+    /// Reads the issuer name and public key from a DER certificate. `None` if it doesn't parse.
     pub fn from_der(der: &[u8]) -> Option<Self> {
         let (_, cert) = x509_parser::parse_x509_certificate(der).ok()?;
         Some(Self {
@@ -66,6 +74,7 @@ impl Issuer {
         })
     }
 
+    /// The embedded TrustBridge intermediate as an `Issuer`.
     fn trustbridge() -> Option<Self> {
         let mut reader = std::io::Cursor::new(TRUSTBRIDGE_INTERMEDIATE_PEM.as_bytes());
         let der = rustls_pemfile::certs(&mut reader).next()?.ok()?;
@@ -73,6 +82,7 @@ impl Issuer {
     }
 }
 
+/// Checks client certificates for revocation via OCSP. Holds the responder URL, the issuer, the permanent revoked-serial set and a short-lived verdict cache.
 pub struct RevocationChecker {
     url: Option<String>,
     issuer: Option<Issuer>,
@@ -94,6 +104,7 @@ impl RevocationChecker {
         Self::with_parts(url, Issuer::trustbridge(), db)
     }
 
+    /// Builds a checker from explicit parts (used by `new` and by tests). Connection pooling is disabled on purpose; see the module header.
     pub fn with_parts(url: Option<String>, issuer: Option<Issuer>, db: Option<SqlitePool>) -> Self {
         let http = reqwest::Client::builder()
             .timeout(QUERY_TIMEOUT)
@@ -185,6 +196,7 @@ impl RevocationChecker {
         }
     }
 
+    /// Records a serial as permanently revoked, in memory and in the database.
     async fn mark_revoked(&self, key: &str) {
         self.revoked.lock().unwrap().insert(key.to_string());
         tracing::warn!(serial = %key, "client certificate is revoked; it will no longer be accepted");
@@ -199,6 +211,7 @@ impl RevocationChecker {
         }
     }
 
+    /// Sends one OCSP request and returns the verified verdict; any HTTP failure is `Unavailable`.
     async fn query(
         &self,
         url: &str,
@@ -226,10 +239,12 @@ impl RevocationChecker {
     }
 }
 
+/// Upper-case hex of `b` (the form used for serial keys).
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect()
 }
 
+/// Encodes one DER TLV (tag, length, content), using short or long-form length.
 fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut v = vec![tag];
     let l = content.len();
@@ -244,6 +259,7 @@ fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     v
 }
 
+/// Builds a DER OCSP request (RFC 6960) for one certificate: the issuer name hash, issuer key hash (SHA-1, as the CertID format requires) and the serial.
 fn build_request(issuer: &Issuer, issuer_name_der: &[u8], serial: &[u8]) -> Vec<u8> {
     let name_hash = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, issuer_name_der);
     let key_hash = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, &issuer.key_bytes);
@@ -257,6 +273,7 @@ fn build_request(issuer: &Issuer, issuer_name_der: &[u8], serial: &[u8]) -> Vec<
     tlv(0x30, &tbs)
 }
 
+/// A parsed DER element: tag, content, the whole element, and the bytes after it.
 struct Tlv<'a> {
     tag: u8,
     content: &'a [u8],
@@ -264,6 +281,7 @@ struct Tlv<'a> {
     raw: &'a [u8],
 }
 
+/// Reads one DER element from the start of `buf`; `None` if truncated or malformed.
 fn read_tlv(buf: &[u8]) -> Option<Tlv<'_>> {
     let tag = *buf.first()?;
     let first = *buf.get(1)?;
@@ -292,6 +310,7 @@ fn read_tlv(buf: &[u8]) -> Option<Tlv<'_>> {
     })
 }
 
+/// Strips leading zero bytes (keeping at least one) so serial numbers compare equal regardless of padding.
 fn trim_zeros(b: &[u8]) -> &[u8] {
     let mut b = b;
     while b.len() > 1 && b[0] == 0 {
@@ -307,6 +326,7 @@ pub fn parse_response(resp: &[u8], issuer_key: &[u8], serial: &[u8]) -> Verdict 
     parse_inner(resp, issuer_key, serial).unwrap_or(Verdict::Unavailable)
 }
 
+/// Parses an OCSP response: checks it is successful, signed by the issuer key and for this serial, and returns Good/Revoked; anything else is `Unavailable`.
 fn parse_inner(resp: &[u8], issuer_key: &[u8], serial: &[u8]) -> Option<Verdict> {
     let top = read_tlv(resp)?;
     if top.tag != 0x30 {

@@ -23,6 +23,7 @@ use crate::config::{
 };
 use crate::hosting::model::{Allocation, ForwardMode, HostingPool};
 
+/// Opens (creating if needed) the SQLite database at `db_path` (`:memory:` for tests), with up to 5 connections, and runs the migrations so the schema is current before anything else uses it.
 pub async fn connect(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
     let url = if db_path.as_os_str() == ":memory:" {
         "sqlite::memory:".to_string()
@@ -90,6 +91,7 @@ pub async fn vacuum(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Creates any missing tables and adds columns introduced by later versions, so an older database upgrades in place. Migrations are additive and safe to repeat on every start.
 async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
@@ -706,6 +708,7 @@ fn role_from_db(s: &str) -> Role {
     Role::parse(s).unwrap_or(Role::Viewer)
 }
 
+/// Stores a new API token: only its hash is saved, never the token itself.
 pub async fn create_api_token(
     pool: &SqlitePool,
     id: Uuid,
@@ -725,6 +728,7 @@ pub async fn create_api_token(
     Ok(())
 }
 
+/// Lists API tokens (metadata only, no hashes).
 pub async fn list_api_tokens(pool: &SqlitePool) -> Result<Vec<ApiTokenMeta>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, name, role, created_at, last_used_at FROM api_tokens ORDER BY created_at ASC",
@@ -780,6 +784,7 @@ pub async fn touch_api_token_last_used(
     Ok(())
 }
 
+/// Deletes an API token. Returns false if it didn't exist.
 pub async fn delete_api_token(pool: &SqlitePool, id: Uuid) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM api_tokens WHERE id = ?")
         .bind(id.to_string())
@@ -801,6 +806,7 @@ pub struct UserRow {
 }
 
 impl std::fmt::Debug for UserRow {
+    /// Debug output hides the password hash.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UserRow")
             .field("id", &self.id)
@@ -812,6 +818,7 @@ impl std::fmt::Debug for UserRow {
     }
 }
 
+/// Converts a `users` row to `UserRow`.
 fn user_from_row(row: &sqlx::sqlite::SqliteRow) -> UserRow {
     UserRow {
         id: Uuid::parse_str(row.get::<String, _>("id").as_str()).unwrap_or_else(|_| Uuid::new_v4()),
@@ -826,8 +833,10 @@ fn user_from_row(row: &sqlx::sqlite::SqliteRow) -> UserRow {
     }
 }
 
+/// Column list shared by the user queries.
 const USER_COLUMNS: &str = "id, username, password_hash, role, disabled, created_at, last_login_at";
 
+/// Lists all users stored in the database (the owner account is not stored here).
 pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserRow>, sqlx::Error> {
     let rows = sqlx::query(&format!(
         "SELECT {USER_COLUMNS} FROM users ORDER BY username COLLATE NOCASE ASC"
@@ -837,6 +846,7 @@ pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserRow>, sqlx::Error> 
     Ok(rows.iter().map(user_from_row).collect())
 }
 
+/// Looks up a user by username.
 pub async fn find_user_by_username(
     pool: &SqlitePool,
     username: &str,
@@ -850,6 +860,7 @@ pub async fn find_user_by_username(
     Ok(row.as_ref().map(user_from_row))
 }
 
+/// Looks up a user by ID.
 pub async fn find_user_by_id(pool: &SqlitePool, id: Uuid) -> Result<Option<UserRow>, sqlx::Error> {
     let row = sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?"))
         .bind(id.to_string())
@@ -883,6 +894,7 @@ pub async fn create_user(
     Ok(result.rows_affected() > 0)
 }
 
+/// Updates a user's role and disabled flag, and the password hash if one is given. Returns false if the user doesn't exist.
 pub async fn update_user(
     pool: &SqlitePool,
     id: Uuid,
@@ -912,6 +924,7 @@ pub async fn update_user(
     Ok(result.rows_affected() > 0)
 }
 
+/// Sets a user's password hash.
 pub async fn set_user_password(
     pool: &SqlitePool,
     id: Uuid,
@@ -925,6 +938,7 @@ pub async fn set_user_password(
     Ok(())
 }
 
+/// Records the time of the user's last successful login.
 pub async fn touch_user_last_login(
     pool: &SqlitePool,
     id: Uuid,
@@ -938,6 +952,7 @@ pub async fn touch_user_last_login(
     Ok(())
 }
 
+/// Deletes a user. Returns false if it didn't exist.
 pub async fn delete_user(pool: &SqlitePool, id: Uuid) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(id.to_string())
@@ -946,12 +961,14 @@ pub async fn delete_user(pool: &SqlitePool, id: Uuid) -> Result<bool, sqlx::Erro
     Ok(result.rows_affected() > 0)
 }
 
+/// Parses a stored RFC 3339 timestamp (falls back to the current time if it is unreadable).
 fn parse_rfc3339(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s)
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now())
 }
 
+/// DNS credential metadata for listings: everything except the token.
 #[derive(Debug)]
 pub struct DnsCredentialMeta {
     pub id: Uuid,
@@ -979,6 +996,7 @@ pub struct DnsCredential {
 }
 
 impl std::fmt::Debug for DnsCredential {
+    /// Debug output hides the token.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DnsCredential")
             .field("id", &self.id)
@@ -990,6 +1008,7 @@ impl std::fmt::Debug for DnsCredential {
     }
 }
 
+/// Name stored in the database for a DNS provider.
 fn dns_provider_to_str(provider: DnsProviderKind) -> &'static str {
     match provider {
         DnsProviderKind::Cloudflare => "cloudflare",
@@ -1003,6 +1022,7 @@ fn dns_provider_to_str(provider: DnsProviderKind) -> &'static str {
     }
 }
 
+/// Parses a stored provider name back to the provider enum.
 fn dns_provider_from_str(s: &str) -> DnsProviderKind {
     match s {
         "digitalocean" => DnsProviderKind::DigitalOcean,
@@ -1016,6 +1036,7 @@ fn dns_provider_from_str(s: &str) -> DnsProviderKind {
     }
 }
 
+/// Stores a DNS provider credential (API token or provider-specific secret).
 pub async fn create_dns_credential(
     pool: &SqlitePool,
     id: Uuid,
@@ -1069,6 +1090,7 @@ pub async fn pin_standalone_certs_to(pool: &SqlitePool, id: Uuid) -> Result<u64,
     Ok(done.rows_affected())
 }
 
+/// Lists DNS credentials without their tokens.
 pub async fn list_dns_credentials(
     pool: &SqlitePool,
 ) -> Result<Vec<DnsCredentialMeta>, sqlx::Error> {
@@ -1090,6 +1112,7 @@ pub async fn list_dns_credentials(
         .collect()
 }
 
+/// Fetches one credential including its token, for issuing certificates. Handle with care: never log the result.
 pub async fn get_dns_credential(
     pool: &SqlitePool,
     id: Uuid,
@@ -1109,6 +1132,7 @@ pub async fn get_dns_credential(
     }))
 }
 
+/// True if a credential with this name exists.
 pub async fn dns_credential_name_exists(
     pool: &SqlitePool,
     name: &str,
@@ -1120,6 +1144,7 @@ pub async fn dns_credential_name_exists(
     Ok(row.is_some())
 }
 
+/// Deletes a DNS credential. Returns false if it didn't exist.
 pub async fn delete_dns_credential(pool: &SqlitePool, id: Uuid) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM dns_credentials WHERE id = ?")
         .bind(id.to_string())
@@ -1128,6 +1153,7 @@ pub async fn delete_dns_credential(pool: &SqlitePool, id: Uuid) -> Result<bool, 
     Ok(result.rows_affected() > 0)
 }
 
+/// A tracked standalone certificate: a DNS-01 certificate not tied to any host (for example a wildcard), renewed automatically.
 #[derive(Debug, Clone)]
 pub struct StandaloneCert {
     pub id: Uuid,
@@ -1143,6 +1169,7 @@ pub struct StandaloneCert {
     pub organizational_unit: Option<String>,
 }
 
+/// Starts tracking a standalone certificate.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_standalone_cert(
     pool: &SqlitePool,
@@ -1165,6 +1192,7 @@ pub async fn create_standalone_cert(
     Ok(())
 }
 
+/// Lists the tracked standalone certificates.
 pub async fn list_standalone_certs(pool: &SqlitePool) -> Result<Vec<StandaloneCert>, sqlx::Error> {
     let rows =
         sqlx::query("SELECT id, domain, dns_credential_id, created_at, organization, organizational_unit FROM standalone_certs ORDER BY created_at ASC").fetch_all(pool).await?;
@@ -1184,6 +1212,7 @@ pub async fn list_standalone_certs(pool: &SqlitePool) -> Result<Vec<StandaloneCe
         .collect()
 }
 
+/// True if this domain is already tracked.
 pub async fn standalone_cert_domain_exists(
     pool: &SqlitePool,
     domain: &str,
@@ -1195,6 +1224,7 @@ pub async fn standalone_cert_domain_exists(
     Ok(row.is_some())
 }
 
+/// Stops tracking a standalone certificate. Returns false if it didn't exist.
 pub async fn delete_standalone_cert(pool: &SqlitePool, id: Uuid) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM standalone_certs WHERE id = ?")
         .bind(id.to_string())
@@ -1203,6 +1233,7 @@ pub async fn delete_standalone_cert(pool: &SqlitePool, id: Uuid) -> Result<bool,
     Ok(result.rows_affected() > 0)
 }
 
+/// Name stored in the database for an access list kind.
 fn acl_kind_to_str(kind: AclKind) -> &'static str {
     match kind {
         AclKind::IpAllow => "ip_allow",
@@ -1212,6 +1243,7 @@ fn acl_kind_to_str(kind: AclKind) -> &'static str {
     }
 }
 
+/// Parses a stored access list kind.
 fn acl_kind_from_str(s: &str) -> AclKind {
     match s {
         "login" => AclKind::Login,
@@ -1221,6 +1253,7 @@ fn acl_kind_from_str(s: &str) -> AclKind {
     }
 }
 
+/// Creates an empty access list.
 pub async fn create_acl_list(
     pool: &SqlitePool,
     id: Uuid,
@@ -1239,6 +1272,7 @@ pub async fn create_acl_list(
     Ok(())
 }
 
+/// Adds IP/CIDR entries to an access list. Counts as an ACL change (see `AclChanged`).
 pub async fn add_acl_ip_entries(
     pool: &SqlitePool,
     acl_list_id: Uuid,
@@ -1331,6 +1365,7 @@ pub struct AclClientCertEntry {
     pub description: Option<String>,
 }
 
+/// Fetches one access list by ID.
 pub async fn get_acl_list(pool: &SqlitePool, id: Uuid) -> Result<Option<AclList>, sqlx::Error> {
     let row =
         sqlx::query("SELECT id, name, kind, created_at, global_block, mobile_login_acl_id, mobile_pass_firewall FROM acl_lists WHERE id = ?")
@@ -1350,6 +1385,7 @@ pub async fn get_acl_list(pool: &SqlitePool, id: Uuid) -> Result<Option<AclList>
     }))
 }
 
+/// Lists the IP/CIDR entries of an access list.
 pub async fn list_acl_ip_entries(
     pool: &SqlitePool,
     acl_list_id: Uuid,
@@ -1414,6 +1450,7 @@ pub async fn add_acl_ip_entry(
     Ok(id)
 }
 
+/// Changes an IP entry's address and description.
 pub async fn update_acl_ip_entry(
     pool: &SqlitePool,
     entry_id: Uuid,
@@ -1430,6 +1467,7 @@ pub async fn update_acl_ip_entry(
     Ok(result.rows_affected() > 0)
 }
 
+/// Deletes an IP entry. Returns false if it didn't exist.
 pub async fn delete_acl_ip_entry(pool: &SqlitePool, entry_id: Uuid) -> Result<bool, sqlx::Error> {
     let _acl_changed = AclChanged;
     let result = sqlx::query("DELETE FROM acl_ip_entries WHERE id = ?")
@@ -1439,6 +1477,7 @@ pub async fn delete_acl_ip_entry(pool: &SqlitePool, entry_id: Uuid) -> Result<bo
     Ok(result.rows_affected() > 0)
 }
 
+/// Lists the users (without password hashes) of a Login list.
 pub async fn list_acl_credentials(
     pool: &SqlitePool,
     acl_list_id: Uuid,
@@ -1458,6 +1497,7 @@ pub async fn list_acl_credentials(
         .collect()
 }
 
+/// Adds a user with an already-hashed password to a Login list.
 pub async fn add_acl_credential(
     pool: &SqlitePool,
     acl_list_id: Uuid,
@@ -1512,6 +1552,7 @@ pub async fn update_acl_credential(
     Ok(result.rows_affected() > 0)
 }
 
+/// Removes a user from a Login list.
 pub async fn delete_acl_credential(
     pool: &SqlitePool,
     credential_id: Uuid,
@@ -1524,6 +1565,7 @@ pub async fn delete_acl_credential(
     Ok(result.rows_affected() > 0)
 }
 
+/// Lists the client-certificate subjects of a ClientCert list.
 pub async fn list_acl_client_cert_entries(
     pool: &SqlitePool,
     acl_list_id: Uuid,
@@ -1545,6 +1587,7 @@ pub async fn list_acl_client_cert_entries(
         .collect()
 }
 
+/// Adds a client-certificate subject to a list.
 pub async fn add_acl_client_cert_entry(
     pool: &SqlitePool,
     acl_list_id: Uuid,
@@ -1563,6 +1606,7 @@ pub async fn add_acl_client_cert_entry(
     Ok(id)
 }
 
+/// Changes a client-certificate entry.
 pub async fn update_acl_client_cert_entry(
     pool: &SqlitePool,
     entry_id: Uuid,
@@ -1580,6 +1624,7 @@ pub async fn update_acl_client_cert_entry(
     Ok(result.rows_affected() > 0)
 }
 
+/// Removes a client-certificate entry.
 pub async fn delete_acl_client_cert_entry(
     pool: &SqlitePool,
     entry_id: Uuid,
@@ -1592,6 +1637,7 @@ pub async fn delete_acl_client_cert_entry(
     Ok(result.rows_affected() > 0)
 }
 
+/// Lists all access lists (without their entries).
 pub async fn list_acl_lists(pool: &SqlitePool) -> Result<Vec<AclList>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, name, kind, created_at, global_block, mobile_login_acl_id, mobile_pass_firewall FROM acl_lists ORDER BY created_at ASC",
@@ -1615,6 +1661,7 @@ pub async fn list_acl_lists(pool: &SqlitePool) -> Result<Vec<AclList>, sqlx::Err
         .collect()
 }
 
+/// Reads the optional linked Login list ID from a row.
 fn mobile_login_of(row: &sqlx::sqlite::SqliteRow) -> Option<Uuid> {
     row.get::<Option<String>, _>("mobile_login_acl_id")
         .and_then(|s| Uuid::parse_str(&s).ok())
@@ -1694,6 +1741,7 @@ pub async fn load_mobile_pass_enabled(pool: &SqlitePool) -> Result<bool, sqlx::E
     Ok(row.is_some_and(|r| r.get::<i64, _>("enabled") != 0))
 }
 
+/// Switches the mobile-pass feature on or off (stored setting).
 pub async fn set_mobile_pass_enabled(pool: &SqlitePool, value: bool) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO mobile_pass_settings (id, enabled) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled")
         .bind(value as i64)
@@ -1702,6 +1750,7 @@ pub async fn set_mobile_pass_enabled(pool: &SqlitePool, value: bool) -> Result<(
     Ok(())
 }
 
+/// Marks a block list as global or per-host.
 pub async fn set_acl_global(
     pool: &SqlitePool,
     id: Uuid,
@@ -1741,6 +1790,7 @@ pub async fn load_block_lists(
     Ok(out)
 }
 
+/// Loads the cached prefixes of every AS number, keyed by AS number.
 pub async fn load_asn_prefixes(
     pool: &SqlitePool,
 ) -> Result<std::collections::HashMap<u32, Vec<String>>, sqlx::Error> {
@@ -1756,6 +1806,7 @@ pub async fn load_asn_prefixes(
     Ok(map)
 }
 
+/// Fetch state of one AS number's prefix list: when last tried, when last fetched, how many prefixes and the last error.
 #[derive(Debug, Clone, Serialize)]
 pub struct AsnStatus {
     pub asn: u32,
@@ -1765,6 +1816,7 @@ pub struct AsnStatus {
     pub error: Option<String>,
 }
 
+/// Loads the fetch state of all AS numbers.
 pub async fn load_asn_status(pool: &SqlitePool) -> Result<Vec<AsnStatus>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT asn, attempted_at, fetched_at, prefix_count, error FROM asn_status ORDER BY asn",
@@ -1834,6 +1886,7 @@ pub async fn record_asn_failure(
     Ok(())
 }
 
+/// True if an access list with this name exists.
 pub async fn acl_list_name_exists(pool: &SqlitePool, name: &str) -> Result<bool, sqlx::Error> {
     let row = sqlx::query("SELECT 1 FROM acl_lists WHERE name = ?")
         .bind(name)
@@ -1914,6 +1967,7 @@ static ACL_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 struct AclChanged;
 
 impl Drop for AclChanged {
+    /// Bumps the generation when dropped (see `ACL_GENERATION`).
     fn drop(&mut self) {
         ACL_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -1923,11 +1977,14 @@ impl Drop for AclChanged {
 /// database file with another tool): a cached answer is never older than
 /// this. Changes made through rust-proxy itself apply on the next request.
 const ACL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+/// Most entries the ACL cache holds; it is cleared when it grows past this.
 const ACL_CACHE_MAX_ENTRIES: usize = 4096;
 
+/// Cache of resolved ACL sets keyed by the list of ACL IDs: generation, time cached, result.
 type AclCacheMap =
     std::collections::HashMap<Vec<Uuid>, (u64, std::time::Instant, std::sync::Arc<ResolvedAcls>)>;
 
+/// Process-wide cache of resolved ACL sets, so each request doesn't query the database.
 fn acl_cache() -> &'static std::sync::Mutex<AclCacheMap> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<AclCacheMap>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -1963,6 +2020,7 @@ pub async fn resolve_acl_ids_cached(
     Ok(resolved)
 }
 
+/// Reads the access lists with these IDs and combines them into what a request needs to check (allowed IPs, logins, client-certificate subjects and mobile-pass lists). Uncached; see the cached wrapper above.
 pub async fn resolve_acl_ids(
     pool: &SqlitePool,
     acl_ids: &[Uuid],
@@ -2040,12 +2098,14 @@ pub async fn resolve_acl_ids(
     Ok(resolved)
 }
 
+/// Admin account created by the setup wizard.
 pub struct AdminIdentityRow {
     pub username: String,
     pub password_hash: String,
     pub session_secret: String,
 }
 
+/// Loads the admin account saved by the setup wizard, if any.
 pub async fn load_admin_identity(
     pool: &SqlitePool,
 ) -> Result<Option<AdminIdentityRow>, sqlx::Error> {
@@ -2087,6 +2147,7 @@ pub async fn create_admin_identity_if_absent(
     Ok(result.rows_affected() > 0)
 }
 
+/// Loads the ACME contact email saved in the database, if any.
 pub async fn load_acme_contact_email(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
     let row = sqlx::query("SELECT contact_email FROM acme_settings WHERE id = 1")
         .fetch_optional(pool)
@@ -2136,6 +2197,7 @@ pub async fn load_admin_allowed_ips(pool: &SqlitePool) -> Result<Vec<ipnet::IpNe
         .unwrap_or_default())
 }
 
+/// Stores the admin-port allow-list (Firewall settings page).
 pub async fn set_admin_allowed_ips(
     pool: &SqlitePool,
     ips: &[ipnet::IpNet],
@@ -2148,6 +2210,7 @@ pub async fn set_admin_allowed_ips(
     Ok(())
 }
 
+/// Loads the default-site setting, if saved.
 pub async fn load_default_site(
     pool: &SqlitePool,
 ) -> Result<Option<crate::config::DefaultSite>, sqlx::Error> {
@@ -2165,6 +2228,7 @@ pub async fn load_default_site(
     }
 }
 
+/// Saves the default-site setting.
 pub async fn set_default_site(
     pool: &SqlitePool,
     cfg: &crate::config::DefaultSite,
@@ -2177,6 +2241,7 @@ pub async fn set_default_site(
     Ok(())
 }
 
+/// The installed commercial license record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommercialLicense {
     pub license_key: String,
@@ -2186,6 +2251,7 @@ pub struct CommercialLicense {
     pub validated_at: String,
 }
 
+/// Loads the installed commercial license, if any.
 pub async fn load_commercial_license(
     pool: &SqlitePool,
 ) -> Result<Option<CommercialLicense>, sqlx::Error> {
@@ -2203,6 +2269,7 @@ pub async fn load_commercial_license(
     }))
 }
 
+/// Saves the commercial license (replacing any previous one).
 pub async fn set_commercial_license(
     pool: &SqlitePool,
     lic: &CommercialLicense,
@@ -2221,6 +2288,7 @@ pub async fn set_commercial_license(
     Ok(())
 }
 
+/// Removes the installed commercial license.
 pub async fn clear_commercial_license(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM commercial_license WHERE id = 1")
         .execute(pool)
@@ -2238,6 +2306,7 @@ pub async fn load_trustbridge_settings(
     Ok(row.map(|r| (r.get("url"), r.get("org_token"))))
 }
 
+/// Saves the TrustBridge URL and org token.
 pub async fn set_trustbridge_settings(
     pool: &SqlitePool,
     url: &str,
@@ -2270,6 +2339,7 @@ pub async fn set_required_org_id(pool: &SqlitePool, org_id: &str) -> Result<(), 
     Ok(())
 }
 
+/// Loads the saved SIEM settings. An unreadable stored value is logged and treated as "not configured".
 pub async fn load_siem_settings(
     pool: &SqlitePool,
 ) -> Result<Option<crate::config::SiemConfig>, sqlx::Error> {
@@ -2287,6 +2357,7 @@ pub async fn load_siem_settings(
     }
 }
 
+/// Saves the SIEM settings as JSON.
 pub async fn set_siem_settings(
     pool: &SqlitePool,
     cfg: &crate::config::SiemConfig,
@@ -2299,6 +2370,7 @@ pub async fn set_siem_settings(
     Ok(())
 }
 
+/// Loads all proxy hosts.
 pub async fn load_hosts(pool: &SqlitePool) -> Result<Vec<ProxyHost>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, domain, bind_ip_v4, bind_ip_v6, bind_port, upstream, upstream_https, upstream_tls_verify, upstream_preserve_host, websockets, force_https, acme_enabled, acme_challenge_type, \
@@ -2396,6 +2468,7 @@ pub async fn load_hosts(pool: &SqlitePool) -> Result<Vec<ProxyHost>, sqlx::Error
         .collect()
 }
 
+/// Replaces the entire hosts table with `hosts` in one transaction: the caller passes the complete list (callers hold the hosts write lock so changes don't overwrite each other).
 pub async fn save_hosts(pool: &SqlitePool, hosts: &[ProxyHost]) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM hosts").execute(&mut *tx).await?;
@@ -2469,6 +2542,7 @@ pub async fn save_hosts(pool: &SqlitePool, hosts: &[ProxyHost]) -> Result<(), sq
     tx.commit().await
 }
 
+/// Loads all port rules.
 pub async fn load_port_rules(pool: &SqlitePool) -> Result<Vec<PortRule>, sqlx::Error> {
     let rows = sqlx::query("SELECT id, bind_ip_v4, bind_ip_v6, port_start, port_end, protocol, description, passthrough_target, acl_ids, enabled FROM port_rules")
         .fetch_all(pool)
@@ -2506,6 +2580,7 @@ pub async fn load_port_rules(pool: &SqlitePool) -> Result<Vec<PortRule>, sqlx::E
         .collect()
 }
 
+/// Replaces the entire port rules table with `rules` in one transaction.
 pub async fn save_port_rules(pool: &SqlitePool, rules: &[PortRule]) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM port_rules")
@@ -2541,6 +2616,7 @@ pub async fn save_port_rules(pool: &SqlitePool, rules: &[PortRule]) -> Result<()
     tx.commit().await
 }
 
+/// Loads the hosting address pools.
 pub async fn load_hosting_pools(pool: &SqlitePool) -> Result<Vec<HostingPool>, sqlx::Error> {
     let rows = sqlx::query("SELECT name, cidr, description, reserved, vm_cidr, gateway, cidr6 FROM hosting_pools ORDER BY name")
         .fetch_all(pool)
@@ -2574,6 +2650,7 @@ pub async fn load_hosting_pools(pool: &SqlitePool) -> Result<Vec<HostingPool>, s
         .collect())
 }
 
+/// Loads the hosting allocations.
 pub async fn load_hosting_allocations(pool: &SqlitePool) -> Result<Vec<Allocation>, sqlx::Error> {
     let rows = sqlx::query("SELECT id, pool, public_ip, name, customer, notes, vm_ip, vm_id, forward, ports, enabled, created_at FROM hosting_allocations ORDER BY public_ip")
         .fetch_all(pool)

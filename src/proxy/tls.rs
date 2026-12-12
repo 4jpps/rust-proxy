@@ -11,6 +11,7 @@ use rustls::sign::CertifiedKey;
 
 use crate::state::{AppState, CertEntry};
 
+/// rustls certificate resolver: picks the certificate for each incoming handshake from the current certificate set, by SNI.
 pub struct CertResolver {
     state: AppState,
 }
@@ -28,6 +29,7 @@ impl std::fmt::Debug for CertResolver {
 }
 
 impl ResolvesServerCert for CertResolver {
+    /// Returns the certificate for the client's SNI name, or `None` (handshake fails) if there is no SNI or no matching certificate.
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let sni = client_hello.server_name()?;
         let certs = self.state.certs();
@@ -63,6 +65,7 @@ pub fn select_cert_for_sni<'a>(
         .map(|(_, entry)| entry)
 }
 
+/// Converts a stored certificate chain and private key into rustls's signing form.
 fn build_certified_key(entry: &CertEntry) -> Result<CertifiedKey, rustls::Error> {
     let key = rustls::crypto::ring::sign::any_supported_type(&entry.private_key)?;
     Ok(CertifiedKey::new(entry.cert_chain.clone(), key))

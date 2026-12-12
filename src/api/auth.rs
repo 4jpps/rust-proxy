@@ -56,6 +56,7 @@ const ADMIN_WRITE_PATHS: &[&str] = &[
     "/api/mobile-pass",
 ];
 
+/// True if `path` is `prefix` itself or inside it (segment-aware: `/api/users` covers `/api/users/3` but not `/api/users-x`).
 fn path_is_under(path: &str, prefix: &str) -> bool {
     path == prefix
         || path
@@ -64,6 +65,7 @@ fn path_is_under(path: &str, prefix: &str) -> bool {
 }
 
 impl Role {
+    /// The lower-case name used in the database and API.
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Admin => "admin",
@@ -72,6 +74,7 @@ impl Role {
         }
     }
 
+    /// Parses a role name; unknown names give `None`.
     pub fn parse(s: &str) -> Option<Role> {
         match s {
             "admin" => Some(Role::Admin),
@@ -108,6 +111,7 @@ impl Role {
 /// login names an account that doesn't exist so that "no such user" costs
 /// the same as "wrong password".
 pub fn verify_against_dummy_hash(password: &str) {
+    /// Burns the same CPU time as a real password check, for logins naming an unknown account (see the comment above).
     static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let hash = DUMMY.get_or_init(|| {
         hash_password("no account has this password")
@@ -115,6 +119,7 @@ pub fn verify_against_dummy_hash(password: &str) {
     });
     let _ = verify_password(password, hash);
 }
+/// Admin UI session lifetime: 12 hours.
 const SESSION_LIFETIME_SECS: i64 = 12 * 3600;
 
 /// Prefixed like GitHub/Stripe/GitLab tokens (`ghp_`, `sk_`, `glpat-`) so
@@ -146,12 +151,14 @@ pub fn hash_api_token(token: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest)
 }
 
+/// What an admin session cookie carries: the username and an expiry (Unix seconds). It is signed, not encrypted.
 #[derive(Debug, Serialize, Deserialize)]
 struct SessionPayload {
     username: String,
     exp: i64,
 }
 
+/// Checks a password against an Argon2 PHC-format hash. A malformed hash counts as a mismatch.
 pub fn verify_password(password: &str, phc_hash: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(phc_hash) else {
         return false;
@@ -161,6 +168,7 @@ pub fn verify_password(password: &str, phc_hash: &str) -> bool {
         .is_ok()
 }
 
+/// Hashes a password with Argon2 and a fresh random salt; returns the PHC-format string.
 pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
     use argon2::PasswordHasher;
     use argon2::password_hash::SaltString;
@@ -202,6 +210,7 @@ pub fn verify_session(secret: &str, token: &str) -> Option<String> {
     Some(payload.username)
 }
 
+/// HMAC-SHA256 of `data` keyed with the session secret.
 fn hmac_sign(secret: &str, data: &[u8]) -> Vec<u8> {
     let mut mac =
         Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key length");

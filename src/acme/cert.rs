@@ -11,6 +11,7 @@ use thiserror::Error;
 
 use crate::state::CertEntry;
 
+/// Errors while generating a CSR or reading an issued certificate.
 #[derive(Debug, Error)]
 pub enum CertError {
     #[error("CSR generation failed: {0}")]
@@ -25,6 +26,7 @@ pub enum CertError {
     X509(String),
 }
 
+/// A generated certificate signing request (DER) with the private key (PEM) it was made for.
 pub struct GeneratedCsr {
     pub der: Vec<u8>,
     pub key_pair_pem: String,

@@ -28,6 +28,7 @@ use super::{ApiErrorMessage, Dns01Error, DnsProvider, DnsZone, relative_record_n
 
 const DEFAULT_BASE_URL: &str = "https://api.godaddy.com/v3/domains/zones";
 
+/// GoDaddy DNS-01 provider; holds the HTTP client, auth token and base URL.
 pub struct GoDaddyDns01 {
     http: reqwest::Client,
     token: String,
@@ -35,6 +36,7 @@ pub struct GoDaddyDns01 {
 }
 
 impl GoDaddyDns01 {
+    /// Creates a provider that talks to the real GoDaddy API.
     pub fn new(http: reqwest::Client, token: String) -> Self {
         Self {
             http,

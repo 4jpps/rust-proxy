@@ -39,12 +39,14 @@ use uuid::Uuid;
 use crate::state::AppState;
 use model::Allocation;
 
+/// Time between forced re-syncs when no change notification arrives.
 const FALLBACK_RESYNC_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Set once anything has been applied, so that emptying the configuration
 /// afterwards still clears the table instead of being skipped as "inert".
 static EVER_APPLIED: AtomicBool = AtomicBool::new(false);
 
+/// Result of the latest hosting sync, shown in the UI and API.
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct HostingStatus {
     pub last_sync_at: Option<DateTime<Utc>>,
@@ -55,6 +57,7 @@ pub struct HostingStatus {
     pub inert: bool,
 }
 
+/// Background loop that keeps the hosting nftables table and the host's extra IP addresses in line with the current pools and allocations. Runs after every change and periodically.
 pub async fn run_sync_loop(state: AppState) -> anyhow::Result<()> {
     loop {
         let status = match sync_once(&state).await {
@@ -83,6 +86,7 @@ pub async fn run_sync_loop(state: AppState) -> anyhow::Result<()> {
     }
 }
 
+/// One sync pass. Does nothing ("inert") if hosting was never configured; otherwise applies addresses and the hosting ruleset and returns the resulting status.
 async fn sync_once(state: &AppState) -> anyhow::Result<HostingStatus> {
     let pools = state.hosting_pools();
     let allocations = state.hosting_allocations();
@@ -236,6 +240,7 @@ async fn sync_once(state: &AppState) -> anyhow::Result<HostingStatus> {
     })
 }
 
+/// Runs an external program and returns its stdout; a non-zero exit becomes an error carrying stderr.
 async fn run_capture(program: &str, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new(program).args(args).output().await?;
     if !output.status.success() {
@@ -249,10 +254,12 @@ async fn run_capture(program: &str, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Like `run_capture` but discards the output.
 async fn run_checked(program: &str, args: &[&str]) -> anyhow::Result<()> {
     run_capture(program, args).await.map(|_| ())
 }
 
+/// Loads the hosting ruleset into nftables by piping it to `nft -f -`.
 async fn apply_ruleset(ruleset: &str) -> anyhow::Result<()> {
     let mut child = Command::new("nft")
         .args(["-f", "-"])
@@ -274,6 +281,7 @@ async fn apply_ruleset(ruleset: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One line of an allocation check: name, pass/fail and detail.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CheckItem {
     pub name: &'static str,
@@ -281,6 +289,7 @@ pub struct CheckItem {
     pub detail: String,
 }
 
+/// Result of checking one allocation (public address bound, firewall rules present, VM answers ping, ...).
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckReport {
     pub id: Uuid,
@@ -292,6 +301,7 @@ pub struct CheckReport {
     pub checks: Vec<CheckItem>,
 }
 
+/// Small constructor for `CheckItem`.
 fn item(name: &'static str, ok: bool, detail: impl Into<String>) -> CheckItem {
     CheckItem {
         name,
@@ -387,6 +397,7 @@ pub fn evaluate_check(
     out
 }
 
+/// Sends a single ping (2 s wait, 5 s overall). `None` if ping couldn't be run, otherwise whether the VM replied.
 async fn ping_once(ip: Ipv4Addr) -> Option<bool> {
     let run = Command::new("ping")
         .args(["-n", "-c", "1", "-W", "2", &ip.to_string()])

@@ -55,6 +55,7 @@ pub struct ConnGuard {
 }
 
 impl ConnLimiter {
+    /// Creates a limiter allowing at most `limit` simultaneous connections per client IP.
     pub fn new(limit: usize) -> Arc<Self> {
         Arc::new(Self {
             limit,

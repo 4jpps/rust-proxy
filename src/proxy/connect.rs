@@ -20,6 +20,7 @@ pub const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Attempts in total, each on a fresh socket.
 pub const ATTEMPTS: u32 = 3;
 
+/// Connects to the upstream with a 3-second timeout per attempt and up to three attempts, each on a new socket. A refused connection fails at once.
 pub async fn connect_upstream(upstream: SocketAddr) -> io::Result<TcpStream> {
     connect_with(upstream, ATTEMPT_TIMEOUT, ATTEMPTS).await
 }

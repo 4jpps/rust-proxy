@@ -17,9 +17,12 @@ use super::types::{
     Order, Problem,
 };
 
+/// Name of the response header carrying the next anti-replay nonce.
 const REPLAY_NONCE_HEADER: &str = "replay-nonce";
+/// How many times a request is retried after a `badNonce` error before giving up.
 const MAX_NONCE_RETRIES: u32 = 3;
 
+/// Everything that can go wrong talking to an ACME server.
 #[derive(Debug, Error)]
 pub enum AcmeError {
     #[error("HTTP error: {0}")]
@@ -42,11 +45,13 @@ pub enum AcmeError {
     Utf8(#[from] std::string::FromUtf8Error),
 }
 
+/// Headers and body of a successful signed request (headers matter for `Location` and nonces).
 struct SignedResponse {
     headers: HeaderMap,
     body: Bytes,
 }
 
+/// ACME client for one server and account. Remembers the account URL (`kid`) once known, and the latest unused nonce.
 pub struct AcmeClient {
     http: reqwest::Client,
     account_key: AccountKey,
@@ -56,6 +61,7 @@ pub struct AcmeClient {
 }
 
 impl AcmeClient {
+    /// Fetches the server's directory document (the URLs of its endpoints).
     pub async fn discover(
         http: &reqwest::Client,
         directory_url: &str,
@@ -64,6 +70,7 @@ impl AcmeClient {
         Ok(resp.json().await?)
     }
 
+    /// Creates a client for the ACME server at `directory_url`, fetching its directory first.
     pub async fn new(directory_url: &str, account_key: AccountKey) -> Result<Self, AcmeError> {
         let http = reqwest::Client::builder().build()?;
         let directory = Self::discover(&http, directory_url).await?;

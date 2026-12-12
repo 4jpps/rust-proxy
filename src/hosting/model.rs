@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::config::Protocol;
 
+/// Why a hosting request was rejected: `Invalid` maps to HTTP 400, `Conflict` to 409.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostingError {
     /// The request itself is malformed or breaks a rule (HTTP 400).
@@ -20,12 +21,15 @@ pub enum HostingError {
     Conflict(String),
 }
 
+/// Result type of the validators below.
 type Check = Result<(), HostingError>;
 
+/// Shorthand for returning `HostingError::Invalid`.
 fn invalid<T>(msg: impl Into<String>) -> Result<T, HostingError> {
     Err(HostingError::Invalid(msg.into()))
 }
 
+/// Shorthand for returning `HostingError::Conflict`.
 fn conflict<T>(msg: impl Into<String>) -> Result<T, HostingError> {
     Err(HostingError::Conflict(msg.into()))
 }
@@ -75,6 +79,7 @@ pub fn vm_ip6(pool: &HostingPool, a: &Allocation) -> Option<Ipv6Addr> {
     net.contains(&ip).then_some(ip)
 }
 
+/// How an allocation's public address is forwarded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ForwardMode {
@@ -85,6 +90,7 @@ pub enum ForwardMode {
     Ports,
 }
 
+/// One forwarded port range of an allocation (see `ForwardMode::Ports`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortSpec {
     pub protocol: Protocol,
@@ -102,6 +108,7 @@ pub struct PortSpec {
     pub acl_ids: Vec<Uuid>,
 }
 
+/// One customer VM: a public address from a pool mapped to the VM's private address, plus what is forwarded and who may reach it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Allocation {
     pub id: Uuid,
@@ -130,6 +137,7 @@ impl Allocation {
         self.enabled && self.vm_ip.is_some()
     }
 
+    /// Lifecycle label for the UI: `disabled`, `reserved` (no VM address yet) or `active`.
     pub fn state(&self) -> &'static str {
         if !self.enabled {
             "disabled"
@@ -141,8 +149,10 @@ impl Allocation {
     }
 }
 
+/// Most port ranges one allocation may list.
 const MAX_PORT_SPECS: usize = 64;
 
+/// Checks a pool name: 1-32 characters of a-z, 0-9 and `-`, not starting or ending with `-`.
 pub fn validate_slug(name: &str) -> Check {
     let ok = !name.is_empty()
         && name.len() <= 32
@@ -160,6 +170,7 @@ pub fn validate_slug(name: &str) -> Check {
     }
 }
 
+/// True for the carrier-grade NAT range 100.64.0.0/10.
 fn is_cgnat(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
     o[0] == 100 && (o[1] & 0xc0) == 64
@@ -170,6 +181,7 @@ fn is_internal(ip: Ipv4Addr) -> bool {
     ip.is_private() || is_cgnat(ip)
 }
 
+/// True for addresses valid as a public IPv4 address (not private, loopback, link-local, multicast, CGNAT, reserved...).
 fn is_publicly_routable(ip: Ipv4Addr) -> bool {
     !(ip.is_private()
         || ip.is_loopback()
@@ -181,6 +193,7 @@ fn is_publicly_routable(ip: Ipv4Addr) -> bool {
         || ip.octets()[0] >= 240)
 }
 
+/// The IPv4 addresses in the proxy's own dedicated-address list (IPv6 entries are ignored).
 fn dedicated_v4(dedicated: &[IpAddr]) -> Vec<Ipv4Addr> {
     dedicated
         .iter()
@@ -191,6 +204,7 @@ fn dedicated_v4(dedicated: &[IpAddr]) -> Vec<Ipv4Addr> {
         .collect()
 }
 
+/// True if the two networks share any addresses (one contains the other's start).
 fn nets_overlap(a: &Ipv4Net, b: &Ipv4Net) -> bool {
     a.contains(&b.network()) || b.contains(&a.network())
 }
@@ -205,6 +219,7 @@ pub fn usable_addresses(pool: &HostingPool) -> Vec<Ipv4Addr> {
         .collect()
 }
 
+/// True if `ip` is in the pool and may be handed out (see `usable_addresses`).
 pub fn is_usable(pool: &HostingPool, ip: Ipv4Addr) -> bool {
     pool.cidr.contains(&ip) && usable_addresses(pool).contains(&ip)
 }
@@ -345,6 +360,7 @@ pub fn validate_pool(
     Ok(())
 }
 
+/// Checks the free-text fields of an allocation: name, customer and notes length and no control characters.
 pub fn validate_text_fields(a: &Allocation) -> Check {
     let bad = |s: &str| s.chars().any(|c| c.is_control());
     if a.name.trim().is_empty() || a.name.chars().count() > 64 || bad(&a.name) {
@@ -359,6 +375,7 @@ pub fn validate_text_fields(a: &Allocation) -> Check {
     Ok(())
 }
 
+/// Checks the port list against the forward mode: `All` takes no ports, `Ports` needs valid, non-overlapping ranges.
 pub fn validate_ports(forward: ForwardMode, ports: &[PortSpec]) -> Check {
     match forward {
         ForwardMode::All => {
@@ -417,6 +434,7 @@ pub struct AllocationContext<'a> {
     pub bound_ips: &'a HashSet<Ipv4Addr>,
 }
 
+/// Full validation of an allocation against its pool and the other allocations: the public IP must be inside the pool and allocatable, not clash with the proxy's own addresses, and so on (see the checks below).
 pub fn validate_allocation(a: &Allocation, ctx: &AllocationContext<'_>) -> Check {
     validate_text_fields(a)?;
     validate_ports(a.forward, &a.ports)?;

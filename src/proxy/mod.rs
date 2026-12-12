@@ -44,6 +44,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::config::Protocol;
 use crate::state::AppState;
 
+/// Runs all proxy listeners (HTTPS, HTTP/3, HTTP-to-HTTPS redirect, port-rule passthrough). Loops forever: after every configuration change (and at least once a minute) it reconciles the running listeners with what the current hosts and port rules need.
 pub async fn run(state: AppState) -> anyhow::Result<()> {
     // Only fails if a previous call in this process already installed a
     // different provider -- harmless, ring is the only one this crate
@@ -78,6 +79,7 @@ pub async fn run(state: AppState) -> anyhow::Result<()> {
     }
 }
 
+/// Starts listeners that are needed but not running and stops ones no longer needed, for each listener kind. HTTP/3 is added only for specific bind addresses (not wildcards) and only while `network.http3` is on.
 fn reconcile(
     state: &AppState,
     https: &mut HashMap<(IpAddr, u16), JoinHandle<()>>,
@@ -119,6 +121,7 @@ fn reconcile(
     });
 }
 
+/// Generic reconcile step: aborts tasks whose key is no longer `desired` and spawns one for each new key. Existing tasks are left running so open connections aren't disturbed.
 fn reconcile_map<K: std::hash::Hash + Eq + Copy, F: Fn(&K) -> JoinHandle<()>>(
     current: &mut HashMap<K, JoinHandle<()>>,
     desired: &[K],
@@ -147,6 +150,7 @@ async fn accept_error_backoff() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 }
 
+/// Expands enabled port rules that have a passthrough target into one `(bind IP, port, protocol)` key per port in each rule's range. Sorted and de-duplicated.
 fn passthrough_keys(port_rules: &[crate::config::PortRule]) -> Vec<(IpAddr, u16, Protocol)> {
     let mut keys = Vec::new();
     for rule in port_rules
@@ -164,6 +168,7 @@ fn passthrough_keys(port_rules: &[crate::config::PortRule]) -> Vec<(IpAddr, u16,
     keys
 }
 
+/// Starts the HTTPS listener task for one address. Each connection gets TLS (certificate chosen by SNI), then HTTP/1.1 or HTTP/2 via ALPN.
 fn spawn_https_listener(state: AppState, bind_ip: IpAddr, bind_port: u16) -> JoinHandle<()> {
     tokio::spawn(async move {
         let addr = SocketAddr::from((bind_ip, bind_port));
@@ -530,6 +535,7 @@ fn sanitize_client_ip_header(
     }
 }
 
+/// True if `peer_ip` is in the configured `trusted_proxies` networks, i.e. its forwarded-client-IP header may be believed.
 fn is_trusted_proxy(network: &crate::config::NetworkConfig, peer_ip: IpAddr) -> bool {
     network.trusted_proxies.iter().any(|n| n.contains(&peer_ip))
 }
@@ -628,6 +634,7 @@ async fn handle_https_request(
     result
 }
 
+/// Entry point for each HTTPS request. Applies the per-site rate limit before any other work, calls `route_https_request_inner`, and adds the HSTS header to the response if the host has it enabled.
 async fn route_https_request(
     state: AppState,
     bind_ip: IpAddr,
@@ -702,6 +709,7 @@ async fn route_https_request(
     result
 }
 
+/// The routing and access-control pipeline for one HTTPS request: picks the host (the request's own declared host wins over TLS SNI), answers the default site for unknown hosts, applies global blocks, mobile-pass check-ins, ACLs (IP allow, login gate, client certificate), then fixed responses, redirects and static files, and finally forwards to the upstream.
 async fn route_https_request_inner(
     state: AppState,
     bind_ip: IpAddr,
@@ -1038,6 +1046,7 @@ async fn route_https_request_inner(
 /// `None` caches a pattern that does not compile.
 const REGEX_CACHE_MAX: usize = 256;
 
+/// Returns the compiled form of `pattern`, compiling it only the first time it is seen (see `REGEX_CACHE_MAX`). Invalid patterns return `None`.
 fn cached_regex(pattern: &str) -> Option<Arc<regex::Regex>> {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, Option<Arc<regex::Regex>>>>,
@@ -1086,6 +1095,7 @@ fn apply_path_rewrite<B>(req: &mut Request<B>, rewrite: &crate::config::PathRewr
     }
 }
 
+/// Returns the value of cookie `name` from the request's `Cookie` headers, if present.
 fn find_cookie(req: &Request<Incoming>, name: &str) -> Option<String> {
     req.headers()
         .get(hyper::header::COOKIE)
@@ -1199,6 +1209,7 @@ fn siem_login_event(ok: bool, domain: &str, username: &str, peer_ip: IpAddr) {
     );
 }
 
+/// Renders the login page for `domain` with an optional error message and the given HTTP status.
 fn login_page_response(
     domain: &str,
     return_to: &str,
@@ -1323,6 +1334,7 @@ fn spawn_redirect_listener(state: AppState, bind_ip: IpAddr, bind_port: u16) -> 
     })
 }
 
+/// Starts a passthrough listener for one port and protocol: raw TCP or UDP traffic is relayed to the target of the matching port rule, subject to the per-client connection limit.
 fn spawn_passthrough_listener(
     port_rules: &[crate::config::PortRule],
     bind_ip: IpAddr,
@@ -1405,6 +1417,7 @@ fn passthrough_target_for_port(target: &str, port: u16) -> String {
     format!("{target}:{port}")
 }
 
+/// Resolves an `host:port` upstream string to a socket address (first result).
 fn resolve_upstream(upstream: &str) -> Result<SocketAddr, std::io::Error> {
     use std::net::ToSocketAddrs;
     upstream.to_socket_addrs()?.next().ok_or_else(|| {
@@ -1422,6 +1435,7 @@ struct DropConnection;
 
 type ServiceError = std::io::Error;
 
+/// Final step before a response is sent: if the default site chose "no response", drops the connection instead of answering.
 fn deliver(
     resp: Response<BoxBody<Bytes, hyper::Error>>,
 ) -> Result<Response<BoxBody<Bytes, hyper::Error>>, ServiceError> {
@@ -1438,6 +1452,7 @@ const HTML_RESPONSE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; 
 
 const CONGRATULATIONS_HTML: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Congratulations</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:12vh auto;padding:0 1rem;color:#222}h1{font-size:1.6rem}</style></head><body><h1>Congratulations!</h1><p>RustProxy is running. No site is configured for this address yet.</p></body></html>\n";
 
+/// Builds the response for requests that match no host, per the configured default-site mode (404, welcome page, custom HTML, redirect, or no response).
 pub(crate) fn default_site_response(
     site: &crate::config::DefaultSite,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
@@ -1481,6 +1496,7 @@ pub(crate) fn default_site_response(
     }
 }
 
+/// Empty 404 response.
 fn not_found() -> Response<BoxBody<Bytes, hyper::Error>> {
     Response::builder()
         .status(hyper::StatusCode::NOT_FOUND)
@@ -1492,6 +1508,7 @@ fn not_found() -> Response<BoxBody<Bytes, hyper::Error>> {
         .expect("static response is always valid")
 }
 
+/// Builds a host's configured fixed response (status plus body); 204/205/304 get no body.
 fn fixed_response_page(
     fixed: &crate::config::FixedResponse,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
@@ -1522,6 +1539,7 @@ fn fixed_response_page(
         .expect("fixed response is always valid")
 }
 
+/// Empty 502 response.
 fn bad_gateway() -> Response<BoxBody<Bytes, hyper::Error>> {
     Response::builder()
         .status(hyper::StatusCode::BAD_GATEWAY)
@@ -1533,6 +1551,7 @@ fn bad_gateway() -> Response<BoxBody<Bytes, hyper::Error>> {
         .expect("static response is always valid")
 }
 
+/// 302 redirect to `path`, uncached.
 fn fallback_redirect(path: &str) -> Response<BoxBody<Bytes, hyper::Error>> {
     Response::builder()
         .status(hyper::StatusCode::FOUND)
@@ -1546,6 +1565,7 @@ fn fallback_redirect(path: &str) -> Response<BoxBody<Bytes, hyper::Error>> {
         .expect("static fallback redirect response is always valid")
 }
 
+/// Plain-text 404 page.
 fn not_found_page() -> Response<BoxBody<Bytes, hyper::Error>> {
     Response::builder()
         .status(hyper::StatusCode::NOT_FOUND)
@@ -1593,6 +1613,7 @@ fn too_many_requests(wait: std::time::Duration) -> Response<BoxBody<Bytes, hyper
         .expect("static 429 response is always valid")
 }
 
+/// Empty 503 response.
 fn service_unavailable() -> Response<BoxBody<Bytes, hyper::Error>> {
     Response::builder()
         .status(hyper::StatusCode::SERVICE_UNAVAILABLE)

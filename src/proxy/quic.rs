@@ -111,6 +111,7 @@ pub(super) fn spawn_listener(
     Some(tokio::spawn(serve(state, endpoint, bind_ip, bind_port)))
 }
 
+/// Binds a UDP socket for QUIC. IPv6 sockets are v6-only (so a v4 and a v6 listener can coexist) and address reuse is on.
 fn bind_udp(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
     let domain = if addr.is_ipv6() {
         socket2::Domain::IPV6
@@ -149,6 +150,7 @@ pub(super) fn admit(address_validated: bool, in_progress: usize, max: usize) -> 
     }
 }
 
+/// Accept loop for one HTTP/3 listener: refuses globally blocked peers, limits unfinished handshakes (see `admit`), then hands each connection to `serve_connection`.
 pub(super) async fn serve(
     state: AppState,
     endpoint: quinn::Endpoint,
@@ -227,6 +229,7 @@ pub(super) async fn serve(
     }
 }
 
+/// Serves one HTTP/3 connection. The request logic isn't duplicated: an in-memory HTTP/2 link is set up to the same service that handles HTTPS, and every HTTP/3 request is forwarded over that link, so ACLs, routing and logging behave identically for both.
 async fn serve_connection(
     state: AppState,
     conn: quinn::Connection,
@@ -304,12 +307,14 @@ async fn serve_connection(
     }
 }
 
+/// Error type for request bodies and streams in this module.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A request body fed from a queue (the QUIC reader task on the other end).
 struct ChannelBody(tokio::sync::mpsc::Receiver<Result<Frame<Bytes>, BoxError>>);
 
 impl hyper::body::Body for ChannelBody {
+    /// Receives the next body chunk from the queue fed by the QUIC reader task.
     type Data = Bytes;
     type Error = BoxError;
     fn poll_frame(
@@ -320,6 +325,7 @@ impl hyper::body::Body for ChannelBody {
     }
 }
 
+/// Forwards one HTTP/3 request over the internal HTTP/2 link and streams the response back, adding the `Alt-Svc` header. Answers 502 if the shared service fails.
 async fn serve_request<S>(
     mut sender: hyper::client::conn::http2::SendRequest<
         http_body_util::combinators::BoxBody<Bytes, BoxError>,
