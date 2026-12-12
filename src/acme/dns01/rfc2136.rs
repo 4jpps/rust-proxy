@@ -29,17 +29,24 @@ use tokio::net::TcpStream;
 
 use super::{Dns01Error, DnsProvider, DnsZone};
 
+/// DNS record type numbers (RFC 1035, RFC 8945).
 const TYPE_SOA: u16 = 6;
 const TYPE_TXT: u16 = 16;
+/// DNS classes. UPDATE messages use `NONE` to delete one specific record and `ANY` for the TSIG record.
 const TYPE_TSIG: u16 = 250;
 const CLASS_IN: u16 = 1;
 const CLASS_NONE: u16 = 254;
+/// DNS opcode for UPDATE (RFC 2136).
 const CLASS_ANY: u16 = 255;
+/// TSIG time tolerance in seconds (the "fudge" field).
 const OPCODE_UPDATE: u16 = 5;
+/// TTL of the challenge TXT records. Kept short because they live only briefly.
 const FUDGE: u16 = 300;
+/// Timeout for each connect/send/receive with the DNS server.
 const TXT_TTL: u32 = 60;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// HMAC algorithms the server may use for TSIG.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Algorithm {
     Sha256,
@@ -48,6 +55,7 @@ enum Algorithm {
 }
 
 impl Algorithm {
+    /// Parses an algorithm name (`hmac-sha256` or just `sha256`, case-insensitive; a trailing dot is allowed).
     fn parse(s: &str) -> Option<Self> {
         match s.trim().trim_end_matches('.').to_ascii_lowercase().as_str() {
             "hmac-sha256" | "sha256" => Some(Self::Sha256),
@@ -56,6 +64,7 @@ impl Algorithm {
             _ => None,
         }
     }
+    /// The algorithm's name as it appears in the TSIG record.
     fn name(self) -> &'static str {
         match self {
             Self::Sha256 => "hmac-sha256",
@@ -63,6 +72,7 @@ impl Algorithm {
             Self::Sha512 => "hmac-sha512",
         }
     }
+    /// The matching `ring` HMAC algorithm.
     fn ring(self) -> ring::hmac::Algorithm {
         match self {
             Self::Sha256 => ring::hmac::HMAC_SHA256,
@@ -72,6 +82,7 @@ impl Algorithm {
     }
 }
 
+/// DNS-01 provider that sends TSIG-signed DNS UPDATE messages to your own DNS server. See the module header for the credential format.
 pub struct Rfc2136Dns01 {
     server: String,
     key_name: String,
@@ -111,6 +122,7 @@ impl Rfc2136Dns01 {
         }
     }
 
+    /// Validates the parsed credential and returns the signing key. Problems in the credential are reported here, on first use.
     fn key(&self) -> Result<(Algorithm, ring::hmac::Key), Dns01Error> {
         if self.server.is_empty() || self.key_name.is_empty() {
             return Err(Dns01Error::Api(
@@ -129,6 +141,7 @@ impl Rfc2136Dns01 {
         Ok((alg, ring::hmac::Key::new(alg.ring(), secret)))
     }
 
+    /// Sends one DNS message over TCP (two-byte length prefix, as RFC 1035 requires for TCP) and returns the reply, within `TIMEOUT`.
     async fn exchange(&self, msg: &[u8]) -> Result<Vec<u8>, Dns01Error> {
         let io = async {
             let mut stream = TcpStream::connect(&self.server).await?;
@@ -212,6 +225,7 @@ impl Rfc2136Dns01 {
         Ok(())
     }
 
+    /// Finds the zone apex for `name` by asking the server for its SOA record.
     async fn discover_zone(&self, name: &str) -> Result<String, Dns01Error> {
         let id: u16 = rand::random();
         let mut msg = Vec::new();
@@ -229,6 +243,7 @@ impl Rfc2136Dns01 {
 
 #[async_trait]
 impl DnsProvider for Rfc2136Dns01 {
+    /// Returns the zone: the one configured in the credential (the domain must be inside it) or, if none, discovered via SOA.
     async fn find_zone(&self, domain: &str) -> Result<DnsZone, Dns01Error> {
         let domain = normalize(domain);
         let zone = match &self.zone {
@@ -246,6 +261,7 @@ impl DnsProvider for Rfc2136Dns01 {
         })
     }
 
+    /// Adds the TXT record with a signed UPDATE. The returned id is `name content`, which `delete_txt_record` needs to remove exactly this record.
     async fn create_txt_record(
         &self,
         zone: &DnsZone,
@@ -259,6 +275,7 @@ impl DnsProvider for Rfc2136Dns01 {
         Ok(format!("{name} {content}"))
     }
 
+    /// Deletes this one TXT record (class NONE, RFC 2136 section 2.5.4) and leaves other records of the same name alone.
     async fn delete_txt_record(&self, zone: &DnsZone, record_id: &str) -> Result<(), Dns01Error> {
         let (name, content) = record_id
             .split_once(' ')
@@ -271,10 +288,12 @@ impl DnsProvider for Rfc2136Dns01 {
 
 // --- wire format ---------------------------------------------------------
 
+/// Lower-cases a DNS name and strips surrounding whitespace and a trailing dot.
 fn normalize(name: &str) -> String {
     name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Seconds since the Unix epoch (0 if the clock is before it).
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -282,6 +301,7 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Writes the 12-byte DNS header: id, flags and the four section counts.
 fn header(msg: &mut Vec<u8>, id: u16, flags: u16, counts: [u16; 4]) {
     msg.extend_from_slice(&id.to_be_bytes());
     msg.extend_from_slice(&flags.to_be_bytes());
@@ -310,6 +330,7 @@ fn put_name(out: &mut Vec<u8>, name: &str) -> Result<(), Dns01Error> {
     Ok(())
 }
 
+/// Encodes a TXT record. Content is split into 255-byte strings, the DNS limit for one string.
 fn txt_rr(name: &str, class: u16, ttl: u32, content: &str) -> Result<Vec<u8>, Dns01Error> {
     let mut rdata = Vec::new();
     for chunk in content.as_bytes().chunks(255) {
@@ -340,6 +361,7 @@ fn tsig_vars(key_name: &str, alg: Algorithm, time: u64) -> Result<Vec<u8>, Dns01
     Ok(v)
 }
 
+/// Computes the TSIG MAC (RFC 8945) over the message and TSIG variables. `request_mac` is empty for requests and set when verifying a reply.
 fn sign(
     key: &ring::hmac::Key,
     alg: Algorithm,
@@ -356,6 +378,7 @@ fn sign(
     ))
 }
 
+/// Computes the HMAC; when `request_mac` is set it is hashed first, length-prefixed, as RFC 8945 requires for replies.
 fn sign_vars(key: &ring::hmac::Key, request_mac: &[u8], msg: &[u8], vars: &[u8]) -> Vec<u8> {
     let mut ctx = ring::hmac::Context::with_key(key);
     if !request_mac.is_empty() {
@@ -367,6 +390,7 @@ fn sign_vars(key: &ring::hmac::Key, request_mac: &[u8], msg: &[u8], vars: &[u8])
     ctx.sign().as_ref().to_vec()
 }
 
+/// Appends the TSIG record to the message and increments the additional-records count in the header.
 fn append_tsig(
     msg: &mut Vec<u8>,
     key_name: &str,
@@ -395,6 +419,7 @@ fn append_tsig(
     Ok(())
 }
 
+/// A parsed TSIG record from a reply, with what is needed to verify it.
 struct Tsig {
     /// Offset of the TSIG RR in the message.
     start: usize,
@@ -407,6 +432,7 @@ struct Tsig {
     vars: Vec<u8>,
 }
 
+/// The parts of a reply this provider cares about: id, response code, SOA owner (if any) and TSIG record (if any).
 struct Parsed {
     id: u16,
     rcode: u16,
@@ -414,6 +440,7 @@ struct Parsed {
     tsig: Option<Tsig>,
 }
 
+/// Error for a reply that is truncated or otherwise malformed.
 fn bad() -> Dns01Error {
     Dns01Error::Api("malformed reply from the DNS server".into())
 }
@@ -446,12 +473,14 @@ fn read_name(msg: &[u8], mut pos: usize) -> Result<(String, usize), Dns01Error> 
     }
 }
 
+/// Reads a big-endian 16-bit value at `pos`.
 fn u16_at(msg: &[u8], pos: usize) -> Result<u16, Dns01Error> {
     Ok(u16::from_be_bytes(
         msg.get(pos..pos + 2).ok_or_else(bad)?.try_into().unwrap(),
     ))
 }
 
+/// Parses a DNS reply: header, SOA owner and TSIG record. Rejects truncated data.
 fn parse(msg: &[u8]) -> Result<Parsed, Dns01Error> {
     if msg.len() < 12 {
         return Err(bad());
@@ -528,10 +557,12 @@ fn parse(msg: &[u8]) -> Result<Parsed, Dns01Error> {
     })
 }
 
+/// Compares MACs in constant time, so verification time doesn't leak how many bytes matched.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Human-readable name of a DNS response code.
 fn rcode_name(rcode: u16) -> String {
     match rcode {
         0 => "NOERROR".into(),
@@ -546,6 +577,7 @@ fn rcode_name(rcode: u16) -> String {
     }
 }
 
+/// Human-readable name of a TSIG error code.
 fn tsig_error_name(err: u16) -> &'static str {
     match err {
         16 => "BADSIG: wrong secret or algorithm",

@@ -24,6 +24,7 @@ use crate::hosting::model::{
 use crate::state::AppState;
 
 impl From<HostingError> for ApiError {
+    /// Maps hosting validation errors to HTTP errors (400 for invalid, 409 for conflicts).
     fn from(e: HostingError) -> Self {
         match e {
             HostingError::Invalid(m) => ApiError::BadRequest(m),
@@ -32,10 +33,12 @@ impl From<HostingError> for ApiError {
     }
 }
 
+/// Serde default: `true`.
 fn default_true() -> bool {
     true
 }
 
+/// Serde default: forward everything (`ForwardMode::All`).
 fn default_forward() -> ForwardMode {
     ForwardMode::All
 }
@@ -50,6 +53,7 @@ where
     Ok(Some(Option::deserialize(d)?))
 }
 
+/// IPv4 addresses already used as bind addresses by hosts or port rules; an allocation's public IP must not collide with them.
 fn bound_ips(state: &AppState) -> HashSet<Ipv4Addr> {
     let hosts = state.hosts();
     let rules = state.port_rules();
@@ -60,6 +64,7 @@ fn bound_ips(state: &AppState) -> HashSet<Ipv4Addr> {
         .collect()
 }
 
+/// Saves pools and allocations to the database, then publishes them (which wakes the hosting sync loop). Call with the hosting write lock held.
 async fn commit(
     state: &AppState,
     pools: Vec<HostingPool>,
@@ -72,6 +77,7 @@ async fn commit(
 
 // ---------------------------------------------------------------- pools
 
+/// A pool plus how many of its addresses are usable, allocated and free.
 #[derive(Serialize)]
 pub struct PoolView {
     #[serde(flatten)]
@@ -81,6 +87,7 @@ pub struct PoolView {
     free: usize,
 }
 
+/// Builds a `PoolView` by counting the pool's allocations.
 fn pool_view(pool: &HostingPool, allocations: &[Allocation]) -> PoolView {
     let usable = model::usable_addresses(pool).len();
     let allocated = allocations.iter().filter(|a| a.pool == pool.name).count();
@@ -92,6 +99,7 @@ fn pool_view(pool: &HostingPool, allocations: &[Allocation]) -> PoolView {
     }
 }
 
+/// Body for creating or updating a pool. Unknown fields are rejected.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoolRequest {
@@ -111,6 +119,7 @@ pub struct PoolRequest {
     cidr6: Option<ipnet::Ipv6Net>,
 }
 
+/// `GET /api/hosting/pools`: lists pools with usage counts.
 pub async fn list_pools(State(state): State<AppState>) -> Json<Vec<PoolView>> {
     let allocations = state.hosting_allocations();
     Json(
@@ -122,6 +131,7 @@ pub async fn list_pools(State(state): State<AppState>) -> Json<Vec<PoolView>> {
     )
 }
 
+/// `POST /api/hosting/pools`: creates a pool after validating it against existing pools and the proxy's own addresses.
 pub async fn create_pool(
     State(state): State<AppState>,
     Json(req): Json<PoolRequest>,
@@ -151,6 +161,7 @@ pub async fn create_pool(
     Ok((StatusCode::CREATED, Json(pool_view(&pool, &allocations))))
 }
 
+/// `PUT /api/hosting/pools/:name`: updates a pool; the new settings are validated against its existing allocations.
 pub async fn update_pool(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -221,6 +232,7 @@ pub async fn update_pool(
     Ok(Json(pool_view(&updated, &allocations)))
 }
 
+/// `DELETE /api/hosting/pools/:name`: removes a pool. Refused with 409 while it still has allocations.
 pub async fn delete_pool(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -243,6 +255,7 @@ pub async fn delete_pool(
 
 // ---------------------------------------------------------- allocations
 
+/// An allocation as returned by the API: the stored record plus its state and the network settings a provisioning tool needs.
 #[derive(Serialize)]
 pub struct AllocationView {
     #[serde(flatten)]
@@ -280,6 +293,7 @@ pub struct Provision {
     ipconfig0: String,
 }
 
+/// Turns an allocation name into a valid hostname: lower-case, non-alphanumerics become `-`, at most 63 characters (`vm` if nothing is left).
 fn hostname_hint(name: &str) -> String {
     let h: String = name
         .to_ascii_lowercase()
@@ -294,6 +308,7 @@ fn hostname_hint(name: &str) -> String {
     }
 }
 
+/// Builds the provisioning settings for an allocation. `None` until it has a VM address inside a pool that defines `vm_cidr`.
 fn provision_for(a: &Allocation, pool: Option<&HostingPool>) -> Option<Provision> {
     let pool = pool?;
     let (vm_ip, net) = (a.vm_ip?, pool.vm_cidr?);
@@ -324,6 +339,7 @@ fn provision_for(a: &Allocation, pool: Option<&HostingPool>) -> Option<Provision
     })
 }
 
+/// Builds the API view of an allocation, looking up its pool for gateway and network details.
 fn allocation_view(a: &Allocation, pools: &[HostingPool]) -> AllocationView {
     let pool = pools.iter().find(|p| p.name == a.pool);
     AllocationView {
@@ -335,6 +351,7 @@ fn allocation_view(a: &Allocation, pools: &[HostingPool]) -> AllocationView {
     }
 }
 
+/// One port entry in an allocation request.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortRequest {
@@ -351,6 +368,7 @@ pub struct PortRequest {
     acl_ids: Vec<Uuid>,
 }
 
+/// Converts request port entries to stored `PortSpec`s (`port_end` defaults to `port_start`).
 fn to_specs(ports: Vec<PortRequest>) -> Vec<PortSpec> {
     ports
         .into_iter()
@@ -364,6 +382,7 @@ fn to_specs(ports: Vec<PortRequest>) -> Vec<PortSpec> {
         .collect()
 }
 
+/// Body for creating an allocation. Unknown fields are rejected.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AllocationRequest {
@@ -420,12 +439,14 @@ pub struct AllocationPatch {
     enabled: Option<bool>,
 }
 
+/// Query string for the allocation list: optional pool filter.
 #[derive(Deserialize)]
 pub struct ListQuery {
     #[serde(default)]
     pool: Option<String>,
 }
 
+/// `GET /api/hosting/allocations`: lists allocations, optionally only those of one pool (`?pool=`).
 pub async fn list_allocations(
     State(state): State<AppState>,
     Query(q): Query<ListQuery>,
@@ -441,6 +462,7 @@ pub async fn list_allocations(
     )
 }
 
+/// `GET /api/hosting/allocations/:id`: returns one allocation.
 pub async fn get_allocation(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -454,6 +476,7 @@ pub async fn get_allocation(
     Ok(Json(allocation_view(a, &pools)))
 }
 
+/// `POST /api/hosting/allocations`: reserves a public address (the one asked for, else the lowest free one) and validates the request. A VM address can be set later with PATCH.
 pub async fn create_allocation(
     State(state): State<AppState>,
     Json(req): Json<AllocationRequest>,
@@ -511,6 +534,7 @@ pub async fn create_allocation(
     Ok((StatusCode::CREATED, Json(view)))
 }
 
+/// Checks that every ACL referenced by the allocation's ports exists.
 async fn validate_port_acls(state: &AppState, a: &Allocation) -> Result<(), ApiError> {
     for p in &a.ports {
         super::routes::validate_acl_ids(state, &p.acl_ids).await?;
@@ -518,6 +542,7 @@ async fn validate_port_acls(state: &AppState, a: &Allocation) -> Result<(), ApiE
     Ok(())
 }
 
+/// `PATCH /api/hosting/allocations/:id`: changes only the fields present in the body. An explicit `null` for `vm_ip` clears it. The result is validated as a whole before it is saved.
 pub async fn patch_allocation(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -587,6 +612,7 @@ pub async fn patch_allocation(
     Ok(Json(view))
 }
 
+/// `DELETE /api/hosting/allocations/:id`: releases the address and removes its forwarding rules at the next sync.
 pub async fn delete_allocation(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -605,6 +631,7 @@ pub async fn delete_allocation(
 
 // ---------------------------------------------------------------- status
 
+/// Response of `GET /api/hosting/status`: last sync result plus per-pool counts.
 #[derive(Serialize)]
 pub struct StatusView {
     #[serde(flatten)]
@@ -614,6 +641,7 @@ pub struct StatusView {
     pools: Vec<PoolStatus>,
 }
 
+/// Per-pool usage numbers in the status response.
 #[derive(Serialize)]
 pub struct PoolStatus {
     name: String,
@@ -624,6 +652,7 @@ pub struct PoolStatus {
     active: usize,
 }
 
+/// `GET /api/hosting/status`: current sync status and pool usage.
 pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
     let pools = state.hosting_pools();
     let allocations = state.hosting_allocations();
