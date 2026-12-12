@@ -39,10 +39,12 @@ pub struct LogGuards {
     _server: tracing_appender::non_blocking::WorkerGuard,
 }
 
+/// True for log targets that go to the proxy log (proxy and certificate code).
 fn is_proxy_target(target: &str) -> bool {
     target.starts_with("rust_proxy::proxy") || target.starts_with("rust_proxy::acme")
 }
 
+/// True for access-log events.
 fn is_access_target(target: &str) -> bool {
     target.starts_with("rust_proxy::access")
 }

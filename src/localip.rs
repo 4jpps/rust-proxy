@@ -12,12 +12,14 @@ use std::process::Command;
 
 use serde::Serialize;
 
+/// An address on this machine and the interface that carries it.
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalIp {
     pub address: IpAddr,
     pub interface: String,
 }
 
+/// Lists this machine's IP addresses by running `ip -json addr show`. Returns an empty list if that fails.
 pub fn list_local_ips() -> Vec<LocalIp> {
     let output = match Command::new("ip").args(["-json", "addr", "show"]).output() {
         Ok(o) if o.status.success() => o.stdout,

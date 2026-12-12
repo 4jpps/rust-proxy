@@ -73,11 +73,13 @@ pub async fn preflight(mut cfg: Config) -> (Report, Option<String>) {
     }
 }
 
+/// Builds a failed report with the reason as its last line.
 fn fail(mut lines: Vec<String>, why: String) -> (Report, Option<String>) {
     lines.push(format!("FAILED: {why}"));
     (Report { ok: false, lines }, None)
 }
 
+/// Creates a private (mode 0700) temporary folder for the snapshot of the database.
 fn private_dir() -> anyhow::Result<std::path::PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     let name = format!("rust-proxy-check-{:016x}", rand::random::<u64>());
@@ -86,6 +88,7 @@ fn private_dir() -> anyhow::Result<std::path::PathBuf> {
     Ok(dir)
 }
 
+/// Runs the pre-flight checks against a snapshot: migrations and loading, certificates, building the firewall ruleset and having `nft -c` validate it. Returns the ruleset text.
 async fn on_snapshot(cfg: Config, lines: &mut Vec<String>) -> anyhow::Result<String> {
     let state = crate::bootstrap::build_app_state_with(cfg, false).await?;
     lines.push(format!(

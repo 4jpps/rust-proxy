@@ -30,6 +30,7 @@ pub struct Declared {
     pub hosting: Vec<String>,
 }
 
+/// Names of the pass sets declared by the last applied rulesets (main table and hosting table), kept so they can be refilled.
 static DECLARED: Mutex<Declared> = Mutex::const_new(Declared {
     main: Vec::new(),
     hosting: Vec::new(),

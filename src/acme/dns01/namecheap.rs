@@ -51,8 +51,10 @@ const DEFAULT_BASE_URL: &str = "https://api.namecheap.com/xml.response";
 /// record type, TXT included, even though it's semantically meaningless
 /// outside MX records -- `10` is what lego's own provider sends.
 const PLACEHOLDER_MX_PREF: &str = "10";
+/// TTL, in seconds, for the challenge TXT records.
 const TXT_TTL: &str = "1800";
 
+/// One DNS record as sent to Namecheap's `setHosts` call.
 #[derive(Debug, Clone)]
 struct HostRecord {
     typ: String,
@@ -62,6 +64,7 @@ struct HostRecord {
     ttl: String,
 }
 
+/// Namecheap DNS-01 provider. Namecheap can only replace a domain's whole record set, so changes read the existing records and write them all back.
 pub struct NamecheapDns01 {
     http: reqwest::Client,
     api_user: String,

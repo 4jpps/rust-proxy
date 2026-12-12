@@ -17,6 +17,7 @@ use super::health;
 use crate::proxy::limits::{self, CONNECTIONS_REFUSED, RATE_LIMITED, TLS_HANDSHAKE_TIMEOUTS};
 use crate::state::AppState;
 
+/// `GET /metrics`: Prometheus-format metrics (health checks, connection and limit counters and so on).
 pub async fn metrics(State(state): State<AppState>) -> Response {
     let report = health::report(&state).await;
     let mut out = String::new();
@@ -168,6 +169,7 @@ fn label_value(v: &str) -> String {
         .replace('\n', "\\n")
 }
 
+/// How many connections one client holds. IPv6 clients are grouped by /64.
 #[derive(Debug, Serialize)]
 pub struct ClientConnections {
     /// The address, or the /64 network address for IPv6.
@@ -175,6 +177,7 @@ pub struct ClientConnections {
     pub connections: usize,
 }
 
+/// Response of `GET /api/limits`.
 #[derive(Debug, Serialize)]
 pub struct LimitsView {
     pub max_connections_per_ip: usize,
