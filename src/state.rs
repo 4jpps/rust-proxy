@@ -51,6 +51,7 @@ impl std::fmt::Debug for AdminIdentity {
     }
 }
 
+/// The shared data behind `AppState`. Values that change at runtime are held in `ArcSwap`s: readers take a cheap snapshot, writers publish a whole new value.
 struct Inner {
     network: NetworkConfig,
     admin: AdminConfig,
@@ -146,6 +147,7 @@ struct Inner {
     mobile_passes: crate::proxy::mobile_pass::PassStore,
 }
 
+/// Cloneable handle to the shared application state, passed to every listener, API handler and background loop.
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
 
@@ -204,30 +206,37 @@ impl AppState {
         }))
     }
 
+    /// The SQLite connection pool.
     pub fn db(&self) -> &SqlitePool {
         &self.0.db
     }
 
+    /// The client-certificate revocation (OCSP) checker.
     pub fn revocation(&self) -> &crate::proxy::revocation::RevocationChecker {
         &self.0.revocation
     }
 
+    /// Write locks: hold one while changing hosts, port rules or hosting data, so concurrent API requests can't overwrite each other's changes (read, change, save, publish).
     pub async fn lock_hosts_for_write(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.0.hosts_write_lock.lock().await
     }
 
+    /// See `lock_hosts_for_write`.
     pub async fn lock_port_rules_for_write(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.0.port_rules_write_lock.lock().await
     }
 
+    /// See `lock_hosts_for_write`.
     pub async fn lock_hosting_for_write(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.0.hosting_write_lock.lock().await
     }
 
+    /// Current hosting address pools (a snapshot).
     pub fn hosting_pools(&self) -> Arc<Vec<HostingPool>> {
         self.0.hosting_pools.load_full()
     }
 
+    /// Current hosting allocations (a snapshot).
     pub fn hosting_allocations(&self) -> Arc<Vec<Allocation>> {
         self.0.hosting_allocations.load_full()
     }
@@ -245,22 +254,27 @@ impl AppState {
         self.0.hosting_dirty.notify_one();
     }
 
+    /// Resolves when hosting data changed or a sync was requested; the hosting sync loop waits on this.
     pub async fn hosting_changed(&self) {
         self.0.hosting_dirty.notified().await;
     }
 
+    /// Result of the latest hosting sync.
     pub fn hosting_status(&self) -> Arc<HostingStatus> {
         self.0.hosting_status.load_full()
     }
 
+    /// Stores the result of a hosting sync.
     pub fn set_hosting_status(&self, status: HostingStatus) {
         self.0.hosting_status.store(Arc::new(status));
     }
 
+    /// Per-client-IP connection limiter shared by all listeners.
     pub fn conn_limiter(&self) -> &Arc<crate::proxy::limits::ConnLimiter> {
         &self.0.conn_limiter
     }
 
+    /// Pool of idle upstream connections shared by all HTTPS requests.
     pub fn upstream_pool(&self) -> &Arc<crate::proxy::pool::UpstreamPool> {
         &self.0.upstream_pool
     }
@@ -275,58 +289,72 @@ impl AppState {
         self.0.config_file.get()
     }
 
+    /// Per-site request rate limiter.
     pub fn rate_limiter(&self) -> &crate::proxy::limits::RateLimiter {
         &self.0.rate_limiter
     }
 
+    /// Status of the latest firewall (nftables) apply.
     pub fn firewall_status(&self) -> Arc<FirewallStatus> {
         self.0.firewall_status.load_full()
     }
 
+    /// Stores the status of a firewall apply.
     pub fn set_firewall_status(&self, status: FirewallStatus) {
         self.0.firewall_status.store(Arc::new(status));
     }
 
+    /// Network settings from `config.toml` (fixed until restart).
     pub fn network(&self) -> &NetworkConfig {
         &self.0.network
     }
 
+    /// Admin settings from `config.toml` (fixed until restart).
     pub fn admin(&self) -> &AdminConfig {
         &self.0.admin
     }
 
+    /// SIEM export settings from `config.toml`, if present.
     pub fn siem_config(&self) -> Option<&crate::config::SiemConfig> {
         self.0.siem_config.as_ref()
     }
 
+    /// Whether the mobile-pass feature is switched on.
     pub fn mobile_pass_enabled(&self) -> bool {
         **self.0.mobile_pass_enabled.load()
     }
 
+    /// Switches the mobile-pass feature on or off.
     pub fn set_mobile_pass_enabled(&self, on: bool) {
         self.0.mobile_pass_enabled.store(Arc::new(on));
     }
 
+    /// Store of live mobile passes.
     pub fn mobile_passes(&self) -> &crate::proxy::mobile_pass::PassStore {
         &self.0.mobile_passes
     }
 
+    /// Org id that client certificates must carry, if an org lock is set.
     pub fn required_client_cert_org(&self) -> Option<String> {
         (**self.0.required_client_cert_org.load()).clone()
     }
 
+    /// Current block-list index (IPs and networks refused globally and per list).
     pub fn block_index(&self) -> Arc<crate::blocklist::BlockIndex> {
         self.0.block_index.load_full()
     }
 
+    /// Publishes a new block-list index; requests see it immediately.
     pub fn set_block_index(&self, index: crate::blocklist::BlockIndex) {
         self.0.block_index.store(Arc::new(index));
     }
 
+    /// Sets or clears the required client-certificate org id.
     pub fn set_required_client_cert_org(&self, org_id: Option<String>) {
         self.0.required_client_cert_org.store(Arc::new(org_id));
     }
 
+    /// Shared secret sent to upstreams alongside client-certificate identity headers, if configured.
     pub fn client_cert_forward_token(&self) -> Option<&str> {
         self.0.client_cert_forward_token.as_deref()
     }
@@ -364,6 +392,7 @@ impl AppState {
         self.0.admin_identity_db.store(Arc::new(Some(identity)));
     }
 
+    /// ACME (certificate) settings from `config.toml`.
     pub fn acme(&self) -> &AcmeConfig {
         &self.0.acme
     }
@@ -441,32 +470,39 @@ impl AppState {
         **self.0.expose_admin_port_db.load()
     }
 
+    /// Stores the admin-port allow-list set on the Firewall settings page.
     pub fn set_admin_allowed_ips(&self, ips: Vec<ipnet::IpNet>) {
         self.0.admin_allowed_ips_db.store(Arc::new(ips));
     }
 
+    /// Current default-site behaviour for requests that match no host.
     pub fn default_site(&self) -> Arc<crate::config::DefaultSite> {
         self.0.default_site.load_full()
     }
 
+    /// Publishes a new default-site setting.
     pub fn set_default_site(&self, value: crate::config::DefaultSite) {
         self.0.default_site.store(Arc::new(value));
     }
 
+    /// Current proxy hosts (a snapshot).
     pub fn hosts(&self) -> Arc<Vec<ProxyHost>> {
         self.0.hosts.load_full()
     }
 
+    /// Publishes a new host list and wakes the listener and firewall loops (and the hosting sync) so the change takes effect.
     pub fn set_hosts(&self, hosts: Vec<ProxyHost>) {
         self.0.hosts.store(Arc::new(hosts));
         self.0.config_dirty.notify_waiters();
         self.0.hosting_dirty.notify_one();
     }
 
+    /// Current port rules (a snapshot).
     pub fn port_rules(&self) -> Arc<Vec<PortRule>> {
         self.0.port_rules.load_full()
     }
 
+    /// Publishes new port rules and wakes the listener and firewall loops.
     pub fn set_port_rules(&self, rules: Vec<PortRule>) {
         self.0.port_rules.store(Arc::new(rules));
         self.0.config_dirty.notify_waiters();
@@ -493,6 +529,7 @@ impl AppState {
         self.0.hosting_dirty.notify_one();
     }
 
+    /// Current certificates, keyed by domain (a snapshot).
     pub fn certs(&self) -> Arc<HashMap<String, CertEntry>> {
         self.0.certs.load_full()
     }
@@ -526,10 +563,12 @@ impl AppState {
         self.0.http01_challenges.store(Arc::new(next));
     }
 
+    /// Returns the key authorization for an ACME http-01 token, if one is pending.
     pub fn get_http01_challenge(&self, token: &str) -> Option<String> {
         self.0.http01_challenges.load().get(token).cloned()
     }
 
+    /// Removes a pending http-01 challenge once it is finished.
     pub fn remove_http01_challenge(&self, token: &str) {
         let mut next = (*self.0.http01_challenges.load_full()).clone();
         next.remove(token);
