@@ -22,8 +22,10 @@ use super::auth::{self, Role};
 use crate::config::{PortRule, Protocol, ProxyHost};
 use crate::state::AppState;
 
+/// The admin web UI, embedded in the binary at build time (served at `/`).
 const ADMIN_UI_HTML: &str = include_str!("../../web/index.html");
 
+/// Builds the admin router. Public routes: the UI, setup, version, health, login/logout. Everything else is `protected` and goes through `require_admin` (session cookie, API token or client certificate, plus a role check). Every request is access-logged.
 pub fn build_router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/dashboard", get(dashboard))
@@ -282,6 +284,7 @@ fn admin_client_ip(req: &Request) -> Option<String> {
     client_ip_from(req.extensions(), req.headers())
 }
 
+/// Finds the real client address of an admin request. Behind the proxy's own listener (loopback peer), the last `X-Forwarded-For` entry is used because it is the one this daemon added; other values can't be trusted.
 fn client_ip_from(
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
@@ -374,6 +377,7 @@ fn siem_admin_event(
     }
 }
 
+/// `GET /`: the admin web UI page.
 async fn admin_ui() -> Response {
     (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -425,6 +429,7 @@ fn same_origin_write(req: &Request) -> bool {
     }
 }
 
+/// Authentication and authorization middleware for all protected routes (see the comment above for the credential order). Responds 401 for unknown credentials and 403 when the role isn't allowed to make the request; on success the caller's `Principal` is attached to the request.
 async fn require_admin(
     State(state): State<AppState>,
     cookies: Cookies,
@@ -547,6 +552,7 @@ async fn require_admin(
     resp
 }
 
+/// Extracts the token from an `Authorization: Bearer ...` header.
 fn bearer_token(req: &Request) -> Option<String> {
     req.headers()
         .get(header::AUTHORIZATION)?
@@ -556,6 +562,7 @@ fn bearer_token(req: &Request) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+/// Error type for admin API handlers; each variant maps to an HTTP status and is rendered as `{"error": "..."}`.
 #[derive(Debug)]
 pub(crate) enum ApiError {
     BadRequest(String),
@@ -567,6 +574,7 @@ pub(crate) enum ApiError {
 }
 
 impl IntoResponse for ApiError {
+    /// Renders the error as JSON with its status code.
     fn into_response(self) -> Response {
         let (status, message) = match self {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
@@ -581,17 +589,20 @@ impl IntoResponse for ApiError {
 }
 
 impl From<sqlx::Error> for ApiError {
+    /// Database errors become 500 responses.
     fn from(e: sqlx::Error) -> Self {
         ApiError::Internal(e.to_string())
     }
 }
 
+/// Body of `POST /api/login`.
 #[derive(Deserialize)]
 struct LoginRequest {
     username: String,
     password: String,
 }
 
+/// `POST /api/login`: checks username and password (the owner account first, then extra users) and sets the session cookie. Unknown and disabled accounts still cost one password hash so timing doesn't reveal which usernames exist. Failures return a bare 401.
 async fn login(
     State(state): State<AppState>,
     cookies: Cookies,
@@ -659,6 +670,7 @@ async fn login(
     resp
 }
 
+/// Response of `GET /api/setup-status`.
 #[derive(Serialize)]
 struct SetupStatusResponse {
     configured: bool,
@@ -668,6 +680,7 @@ struct SetupStatusResponse {
     client_ip: Option<String>,
 }
 
+/// `GET /api/setup-status`: whether an admin account exists yet. Public; the setup wizard needs it. The caller's own IP is revealed only before setup.
 async fn setup_status(
     State(state): State<AppState>,
     parts: axum::http::request::Parts,
@@ -692,6 +705,7 @@ async fn list_local_ips() -> Json<Vec<crate::localip::LocalIp>> {
     Json(crate::localip::list_local_ips())
 }
 
+/// Response of `GET /api/version`.
 #[derive(Serialize)]
 struct VersionResponse {
     version: &'static str,
@@ -707,6 +721,7 @@ async fn get_version() -> Json<VersionResponse> {
     })
 }
 
+/// Body of the first-run setup request.
 #[derive(Deserialize)]
 struct SetupRequest {
     username: String,
@@ -843,6 +858,7 @@ async fn setup(
     Ok(StatusCode::CREATED)
 }
 
+/// Current ACME settings as seen by the UI.
 #[derive(Serialize)]
 struct AcmeSettingsResponse {
     /// `None` means nothing is configured yet (neither config.toml nor
@@ -856,6 +872,7 @@ struct AcmeSettingsResponse {
     from_config: bool,
 }
 
+/// `GET /api/acme-settings`: the ACME contact email and where it comes from.
 async fn get_acme_settings(State(state): State<AppState>) -> Json<AcmeSettingsResponse> {
     let from_config = !state.acme().contact_email.trim().is_empty();
     Json(AcmeSettingsResponse {
@@ -864,6 +881,7 @@ async fn get_acme_settings(State(state): State<AppState>) -> Json<AcmeSettingsRe
     })
 }
 
+/// Body of `PUT /api/acme-settings`.
 #[derive(Deserialize)]
 struct UpdateAcmeSettingsRequest {
     contact_email: String,
@@ -894,6 +912,7 @@ async fn update_acme_settings(
     }))
 }
 
+/// Current firewall settings for the admin port.
 #[derive(Serialize)]
 struct FirewallSettingsResponse {
     expose_admin_port: bool,
@@ -906,6 +925,7 @@ struct FirewallSettingsResponse {
     from_config: bool,
 }
 
+/// Builds the firewall settings response from current state.
 fn firewall_response(state: &AppState) -> FirewallSettingsResponse {
     FirewallSettingsResponse {
         expose_admin_port: state.expose_admin_port(),
@@ -919,10 +939,12 @@ fn firewall_response(state: &AppState) -> FirewallSettingsResponse {
     }
 }
 
+/// `GET /api/firewall-settings`.
 async fn get_firewall_settings(State(state): State<AppState>) -> Json<FirewallSettingsResponse> {
     Json(firewall_response(&state))
 }
 
+/// Body of `PUT /api/firewall-settings`; omitted fields stay unchanged.
 #[derive(Deserialize)]
 struct UpdateFirewallSettingsRequest {
     #[serde(default)]
@@ -963,6 +985,7 @@ async fn update_firewall_settings(
     Ok(Json(firewall_response(&state)))
 }
 
+/// SIEM forwarding settings plus live statistics.
 #[derive(Serialize)]
 struct SiemSettingsResponse {
     #[serde(flatten)]
@@ -973,6 +996,7 @@ struct SiemSettingsResponse {
     stats: crate::siem::Stats,
 }
 
+/// Builds the SIEM response, preferring the config.toml section over the stored settings.
 fn siem_response(
     state: &AppState,
     stored: Option<crate::config::SiemConfig>,
@@ -986,6 +1010,7 @@ fn siem_response(
     }
 }
 
+/// `GET /api/siem`: current SIEM settings and statistics.
 async fn get_siem_settings(
     State(state): State<AppState>,
 ) -> Result<Json<SiemSettingsResponse>, ApiError> {
@@ -1014,6 +1039,7 @@ async fn update_siem_settings(
     Ok(Json(siem_response(&state, Some(body))))
 }
 
+/// Response of the SIEM test endpoint.
 #[derive(Serialize)]
 struct SiemTestResponse {
     queued: bool,
@@ -1038,6 +1064,7 @@ fn generate_session_secret() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `POST /api/logout`: clears the session cookie.
 async fn logout(cookies: Cookies) -> Response {
     let mut cookie = Cookie::new(auth::SESSION_COOKIE, "");
     cookie.set_path("/");
@@ -1045,6 +1072,7 @@ async fn logout(cookies: Cookies) -> Response {
     StatusCode::OK.into_response()
 }
 
+/// Counts shown on the dashboard.
 #[derive(Serialize)]
 struct DashboardResponse {
     host_count: usize,
@@ -1058,6 +1086,7 @@ struct DashboardResponse {
     bind_ranges: Vec<String>,
 }
 
+/// `GET /api/dashboard`: host, port-rule and certificate counts and the allowed bind ranges.
 async fn dashboard(State(state): State<AppState>) -> Json<DashboardResponse> {
     let hosts = state.hosts();
     Json(DashboardResponse {
@@ -1074,10 +1103,12 @@ async fn dashboard(State(state): State<AppState>) -> Json<DashboardResponse> {
     })
 }
 
+/// `GET /api/hosts`: all proxy hosts.
 async fn list_hosts(State(state): State<AppState>) -> Json<Vec<ProxyHost>> {
     Json((*state.hosts()).clone())
 }
 
+/// Body of host create/update requests (`POST /api/hosts`, `PUT /api/hosts/:id`).
 #[derive(Deserialize)]
 struct HostRequest {
     domain: String,
@@ -1163,10 +1194,12 @@ struct HostRequest {
     enabled: bool,
 }
 
+/// Serde default: `true`.
 fn default_true() -> bool {
     true
 }
 
+/// Checks a host request before it is saved: domain, port, fixed response, HSTS dependencies, bind addresses, redirect target, static folder and so on. Returns 400 with the reason.
 fn validate_host_request(state: &AppState, req: &HostRequest) -> Result<(), ApiError> {
     crate::config::validate_domain(&req.domain).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     if req.bind_port == 0 {
@@ -1276,6 +1309,7 @@ fn normalize_block_entry(s: &str) -> Result<String, ApiError> {
     }
 }
 
+/// Normalizes one list entry for the list kind: block lists accept IPs, CIDRs and AS numbers, allow lists IPs and CIDRs.
 fn normalize_entry_for(kind: crate::config::AclKind, s: &str) -> Result<String, ApiError> {
     if kind == crate::config::AclKind::IpBlock {
         normalize_block_entry(s)
@@ -1292,6 +1326,7 @@ async fn block_lists_changed(state: &AppState) {
     tokio::spawn(async move { crate::blocklist::refresh_stale(&bg).await });
 }
 
+/// An access list as shown in the list view.
 #[derive(Serialize)]
 struct AclListSummary {
     id: Uuid,
@@ -1305,12 +1340,14 @@ struct AclListSummary {
     mobile_pass_firewall: bool,
 }
 
+/// Username and password pair in a request.
 #[derive(Deserialize)]
 struct AclCredentialRequest {
     username: String,
     password: String,
 }
 
+/// Client-certificate subject entry in a request.
 #[derive(Deserialize)]
 struct AclClientCertEntryRequest {
     subject: String,
@@ -1318,6 +1355,7 @@ struct AclClientCertEntryRequest {
     description: Option<String>,
 }
 
+/// Body of `POST /api/acls`.
 #[derive(Deserialize)]
 struct CreateAclListRequest {
     name: String,
@@ -1332,6 +1370,7 @@ struct CreateAclListRequest {
     client_cert_entries: Vec<AclClientCertEntryRequest>,
 }
 
+/// `GET /api/acls`: all access lists.
 async fn list_acls(State(state): State<AppState>) -> Result<Json<Vec<AclListSummary>>, ApiError> {
     let lists = crate::db::list_acl_lists(state.db()).await?;
     Ok(Json(
@@ -1467,6 +1506,7 @@ async fn delete_acl_list(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// An access list with all of its entries, as returned by `GET /api/acls/:id`.
 #[derive(Serialize)]
 struct AclListDetail {
     id: Uuid,
@@ -1485,6 +1525,7 @@ struct AclListDetail {
     asn_status: Vec<crate::db::AsnStatus>,
 }
 
+/// Body of `PUT /api/acls/:id/mobile-login`.
 #[derive(Deserialize)]
 struct SetMobileLoginRequest {
     /// The Login list whose credentials may hold a mobile pass for this
@@ -1537,6 +1578,7 @@ async fn set_acl_mobile_login(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// One active mobile pass as shown in the UI.
 #[derive(Serialize)]
 struct MobilePassView {
     login_list: Uuid,
@@ -1548,6 +1590,7 @@ struct MobilePassView {
     expires_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// Mobile-pass state: on/off, the check-in path, how long a pass lasts and the passes currently held.
 #[derive(Serialize)]
 struct MobilePassSettings {
     enabled: bool,
@@ -1587,6 +1630,7 @@ async fn get_mobile_pass(
     }))
 }
 
+/// Body of `PUT /api/mobile-pass`.
 #[derive(Deserialize)]
 struct PutMobilePass {
     enabled: bool,
@@ -1613,6 +1657,7 @@ async fn clear_mobile_passes(State(state): State<AppState>) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+/// Body of `PUT /api/acls/:id/global`.
 #[derive(Deserialize)]
 struct SetGlobalRequest {
     global: bool,
@@ -1680,6 +1725,7 @@ async fn get_acl_list_detail(
     }))
 }
 
+/// Body for adding or updating an IP/CIDR entry (block lists also accept `AS<n>`).
 #[derive(Deserialize)]
 struct AclIpEntryRequest {
     cidr: String,
@@ -1696,6 +1742,7 @@ fn normalize_description(description: Option<String>) -> Option<String> {
         .filter(|d| !d.is_empty())
 }
 
+/// `POST /api/acls/:id/ip-entries`: adds an entry to an IP list. The change applies to the firewall and block index right away.
 async fn add_acl_ip_entry(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -1725,6 +1772,7 @@ async fn add_acl_ip_entry(
     }))
 }
 
+/// `PUT /api/acls/:id/ip-entries/:entry_id`: changes an entry's address or description.
 async fn update_acl_ip_entry(
     State(state): State<AppState>,
     Path((id, entry_id)): Path<(Uuid, Uuid)>,
@@ -1757,6 +1805,7 @@ async fn update_acl_ip_entry(
     }))
 }
 
+/// `DELETE /api/acls/:id/ip-entries/:entry_id`: removes an entry.
 async fn delete_acl_ip_entry(
     State(state): State<AppState>,
     Path((_id, entry_id)): Path<(Uuid, Uuid)>,
@@ -1770,6 +1819,7 @@ async fn delete_acl_ip_entry(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Body of `POST /api/acls/:id/credentials`.
 #[derive(Deserialize)]
 struct AddAclCredentialRequest {
     username: String,
@@ -1778,6 +1828,7 @@ struct AddAclCredentialRequest {
     description: Option<String>,
 }
 
+/// `POST /api/acls/:id/credentials`: adds a username and password (stored as an Argon2 hash) to a Login list.
 async fn add_acl_credential(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -1813,6 +1864,7 @@ async fn add_acl_credential(
     }))
 }
 
+/// Body of `PUT /api/acls/:id/credentials/:credential_id`.
 #[derive(Deserialize)]
 struct UpdateAclCredentialRequest {
     username: String,
@@ -1825,6 +1877,7 @@ struct UpdateAclCredentialRequest {
     description: Option<String>,
 }
 
+/// `PUT /api/acls/:id/credentials/:credential_id`: renames a Login list user or changes its description; a blank password keeps the current one.
 async fn update_acl_credential(
     State(state): State<AppState>,
     Path((id, credential_id)): Path<(Uuid, Uuid)>,
@@ -1867,6 +1920,7 @@ async fn update_acl_credential(
     }))
 }
 
+/// `DELETE /api/acls/:id/credentials/:credential_id`: removes a user from a Login list.
 async fn delete_acl_credential(
     State(state): State<AppState>,
     Path((id, credential_id)): Path<(Uuid, Uuid)>,
@@ -1880,6 +1934,7 @@ async fn delete_acl_credential(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /api/acls/:id/client-cert-entries`: adds a trusted client-certificate subject to a ClientCert list.
 async fn add_acl_client_cert_entry(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -1909,6 +1964,7 @@ async fn add_acl_client_cert_entry(
     }))
 }
 
+/// `PUT /api/acls/:id/client-cert-entries/:entry_id`: changes an entry's subject or description.
 async fn update_acl_client_cert_entry(
     State(state): State<AppState>,
     Path((id, entry_id)): Path<(Uuid, Uuid)>,
@@ -1945,6 +2001,7 @@ async fn update_acl_client_cert_entry(
     }))
 }
 
+/// `DELETE /api/acls/:id/client-cert-entries/:entry_id`: removes an entry.
 async fn delete_acl_client_cert_entry(
     State(state): State<AppState>,
     Path((_id, entry_id)): Path<(Uuid, Uuid)>,
@@ -1957,6 +2014,7 @@ async fn delete_acl_client_cert_entry(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /api/hosts`: validates and creates a proxy host (see `validate_host_request`), then publishes it so listeners, certificates and the firewall pick it up.
 async fn create_host(
     State(state): State<AppState>,
     Json(body): Json<HostRequest>,
@@ -2004,6 +2062,7 @@ async fn create_host(
     Ok(Json(host))
 }
 
+/// `PUT /api/hosts/:id`: replaces a host's settings after the same validation as create.
 async fn update_host(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -2060,6 +2119,7 @@ async fn update_host(
     Ok(Json(updated))
 }
 
+/// `DELETE /api/hosts/:id`.
 async fn delete_host(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -2092,10 +2152,12 @@ async fn mutate_hosts(
     Ok(changed)
 }
 
+/// `GET /api/port-rules`.
 async fn list_port_rules(State(state): State<AppState>) -> Json<Vec<PortRule>> {
     Json((*state.port_rules()).clone())
 }
 
+/// Body of port-rule create/update requests.
 #[derive(Deserialize)]
 struct PortRuleRequest {
     #[serde(default)]
@@ -2119,6 +2181,7 @@ struct PortRuleRequest {
     enabled: bool,
 }
 
+/// Checks a port rule request (port range, protocol, target, bind addresses, access lists) before it is saved.
 fn validate_port_rule_request(state: &AppState, req: &PortRuleRequest) -> Result<(), ApiError> {
     if req.port_start == 0 || req.port_end == 0 {
         return Err(ApiError::BadRequest("ports must not be 0".into()));
@@ -2143,6 +2206,7 @@ fn validate_port_rule_request(state: &AppState, req: &PortRuleRequest) -> Result
     Ok(())
 }
 
+/// `POST /api/port-rules`: creates a port rule.
 async fn create_port_rule(
     State(state): State<AppState>,
     Json(body): Json<PortRuleRequest>,
@@ -2170,6 +2234,7 @@ async fn create_port_rule(
     Ok(Json(rule))
 }
 
+/// `PUT /api/port-rules/:id`: replaces a port rule.
 async fn update_port_rule(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -2206,6 +2271,7 @@ async fn update_port_rule(
     Ok(Json(updated))
 }
 
+/// `DELETE /api/port-rules/:id`.
 async fn delete_port_rule(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -2222,6 +2288,7 @@ async fn delete_port_rule(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Same pattern as `mutate_hosts`, for port rules: lock, change, save, publish.
 async fn mutate_port_rules(
     state: &AppState,
     mutate: impl FnOnce(&mut Vec<PortRule>) -> bool,
@@ -2234,6 +2301,7 @@ async fn mutate_port_rules(
     Ok(changed)
 }
 
+/// A certificate as listed in the UI (domain, expiry and so on, never the key).
 #[derive(Serialize)]
 struct CertSummary {
     domain: String,
@@ -2241,6 +2309,7 @@ struct CertSummary {
     days_remaining: i64,
 }
 
+/// `GET /api/certs`: all loaded certificates.
 async fn list_certs(State(state): State<AppState>) -> Json<Vec<CertSummary>> {
     let now = chrono::Utc::now();
     let mut certs: Vec<CertSummary> = state
@@ -2256,6 +2325,7 @@ async fn list_certs(State(state): State<AppState>) -> Json<Vec<CertSummary>> {
     Json(certs)
 }
 
+/// Body of `POST /api/certs`: domain plus PEM certificate chain and private key.
 #[derive(Deserialize)]
 struct UploadCertRequest {
     domain: String,
@@ -2304,6 +2374,7 @@ async fn upload_cert(
     }))
 }
 
+/// Body of `POST /api/certs/renew`.
 #[derive(Deserialize)]
 struct RenewCertRequest {
     domain: String,
@@ -2379,6 +2450,7 @@ async fn renew_cert(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `DELETE /api/certs/:domain`: stops serving the certificate and removes its files (file removal is best effort).
 async fn delete_cert(
     State(state): State<AppState>,
     Path(domain): Path<String>,
@@ -2393,6 +2465,7 @@ async fn delete_cert(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// An API token as listed: name, role and when it was created and last used. The token itself is never shown again.
 #[derive(Serialize)]
 struct ApiTokenSummary {
     id: Uuid,
@@ -2404,6 +2477,7 @@ struct ApiTokenSummary {
     last_used_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Body of `POST /api/tokens`.
 #[derive(Deserialize)]
 struct CreateApiTokenRequest {
     name: String,
@@ -2413,10 +2487,12 @@ struct CreateApiTokenRequest {
     role: Role,
 }
 
+/// Default role for new tokens.
 fn default_token_role() -> Role {
     Role::Admin
 }
 
+/// Response when a token is created; the only time the plaintext token is returned.
 #[derive(Serialize)]
 struct ApiTokenCreated {
     id: Uuid,
@@ -2429,6 +2505,7 @@ struct ApiTokenCreated {
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// `GET /api/tokens`.
 async fn list_api_tokens(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ApiTokenSummary>>, ApiError> {
@@ -2447,6 +2524,7 @@ async fn list_api_tokens(
     ))
 }
 
+/// `POST /api/tokens`: creates an API token with the given name and role. Only a hash is stored.
 async fn create_api_token(
     State(state): State<AppState>,
     Json(body): Json<CreateApiTokenRequest>,
@@ -2468,6 +2546,7 @@ async fn create_api_token(
     }))
 }
 
+/// `DELETE /api/tokens/:id`: revokes a token.
 async fn delete_api_token(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -2479,6 +2558,7 @@ async fn delete_api_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The signed-in identity as shown in the UI.
 #[derive(Serialize)]
 struct MeResponse {
     username: String,
@@ -2488,6 +2568,7 @@ struct MeResponse {
     primary: bool,
 }
 
+/// `GET /api/me`: who the caller is and with which role.
 async fn get_me(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -2501,12 +2582,14 @@ async fn get_me(
     })
 }
 
+/// Body of `POST /api/me/password`.
 #[derive(Deserialize)]
 struct ChangePasswordRequest {
     current_password: String,
     new_password: String,
 }
 
+/// Shortest password allowed for accounts managed here.
 const MIN_PASSWORD_LEN: usize = 8;
 
 /// Only accounts stored in the database can change their password here.
@@ -2542,6 +2625,7 @@ async fn change_my_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A user as listed: the owner account (from config or setup) plus accounts stored in the database.
 #[derive(Serialize)]
 struct UserSummary {
     /// `None` for the owner account, which lives in `config.toml` or the
@@ -2555,6 +2639,7 @@ struct UserSummary {
     last_login_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Converts a stored user to its listed form.
 fn user_summary(u: crate::db::UserRow) -> UserSummary {
     UserSummary {
         id: Some(u.id),
@@ -2567,6 +2652,7 @@ fn user_summary(u: crate::db::UserRow) -> UserSummary {
     }
 }
 
+/// `GET /api/users`: the owner account first, then the other accounts.
 async fn list_users(State(state): State<AppState>) -> Result<Json<Vec<UserSummary>>, ApiError> {
     let mut out = Vec::new();
     if let Some(identity) = state.admin_identity() {
@@ -2589,6 +2675,7 @@ async fn list_users(State(state): State<AppState>) -> Result<Json<Vec<UserSummar
     Ok(Json(out))
 }
 
+/// Body of `POST /api/users`.
 #[derive(Deserialize)]
 struct CreateUserRequest {
     username: String,
@@ -2596,6 +2683,7 @@ struct CreateUserRequest {
     role: Role,
 }
 
+/// Checks a username: 1-64 characters from letters, digits, `.`, `_`, `@`, `-`.
 fn validate_username(name: &str) -> Result<(), ApiError> {
     let ok = !name.is_empty()
         && name.len() <= 64
@@ -2611,6 +2699,7 @@ fn validate_username(name: &str) -> Result<(), ApiError> {
     }
 }
 
+/// `POST /api/users`: creates a user with a role and an initial password.
 async fn create_user(
     State(state): State<AppState>,
     Json(body): Json<CreateUserRequest>,
@@ -2653,6 +2742,7 @@ async fn create_user(
     ))
 }
 
+/// Body of `PUT /api/users/:id`; fields left out stay unchanged.
 #[derive(Deserialize)]
 struct UpdateUserRequest {
     role: Option<Role>,
@@ -2661,6 +2751,7 @@ struct UpdateUserRequest {
     password: Option<String>,
 }
 
+/// `PUT /api/users/:id`: changes role, disabled state or password. An admin can't reset another admin's password, and only the owner can demote another admin.
 async fn update_user(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -2713,6 +2804,7 @@ async fn update_user(
     Ok(Json(user_summary(updated)))
 }
 
+/// `DELETE /api/users/:id`.
 async fn delete_user(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -2723,6 +2815,7 @@ async fn delete_user(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A stored DNS provider credential as listed (never the token).
 #[derive(Serialize)]
 struct DnsCredentialSummary {
     id: Uuid,
@@ -2731,6 +2824,7 @@ struct DnsCredentialSummary {
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// Body of `POST /api/dns-credentials`: name, provider and API token.
 #[derive(Deserialize)]
 struct CreateDnsCredentialRequest {
     name: String,
@@ -2738,6 +2832,7 @@ struct CreateDnsCredentialRequest {
     token: String,
 }
 
+/// `GET /api/dns-credentials`.
 async fn list_dns_credentials(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<DnsCredentialSummary>>, ApiError> {
@@ -2755,6 +2850,7 @@ async fn list_dns_credentials(
     ))
 }
 
+/// `POST /api/dns-credentials`: stores a DNS provider credential. When this is the second credential, hosts and certificates that used the first one implicitly are pinned to it first, so they stay unambiguous.
 async fn create_dns_credential(
     State(state): State<AppState>,
     Json(body): Json<CreateDnsCredentialRequest>,
@@ -2836,6 +2932,7 @@ async fn delete_dns_credential(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A tracked standalone (host-less) certificate as listed.
 #[derive(Serialize)]
 struct StandaloneCertSummary {
     id: Uuid,
@@ -2846,6 +2943,7 @@ struct StandaloneCertSummary {
     organizational_unit: Option<String>,
 }
 
+/// Body of `POST /api/dns01-certs`.
 #[derive(Deserialize)]
 struct CreateStandaloneCertRequest {
     domain: String,
@@ -2862,6 +2960,7 @@ struct CreateStandaloneCertRequest {
     organizational_unit: Option<String>,
 }
 
+/// `GET /api/dns01-certs`.
 async fn list_standalone_certs(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<StandaloneCertSummary>>, ApiError> {
