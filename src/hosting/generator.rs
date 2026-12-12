@@ -15,6 +15,7 @@ use super::model::{Allocation, ForwardMode, HostingPool, PortSpec, vm_ip6};
 use crate::config::Protocol;
 use crate::nftables::generator::PASS_CT_MARK;
 
+/// Name of the nftables table that holds all hosting rules.
 pub const TABLE: &str = "rust_proxy_hosting";
 
 /// IPv4 source networks to refuse for hosted addresses: `global` for every
@@ -28,13 +29,16 @@ pub struct HostingBlocks {
     pub passes: HashMap<Uuid, Vec<Uuid>>,
 }
 
+/// Formats IPv4 networks as an nftables set literal, e.g. `{ 10.0.0.0/8, ... }`.
 fn net_set(nets: &[Ipv4Net]) -> String {
     let items: Vec<String> = nets.iter().map(Ipv4Net::to_string).collect();
     format!("{{ {} }}", items.join(", "))
 }
 
+/// Private/internal IPv4 ranges (RFC 1918 and CGNAT).
 const PRIVATE_NETS: &str = "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10";
 
+/// Collapses the ports of one protocol into an nftables set of ranges; `None` if there are none.
 fn port_set(ports: &[&PortSpec], protocol: Protocol) -> Option<String> {
     let mut ranges: Vec<(u16, u16)> = ports
         .iter()
@@ -58,6 +62,7 @@ fn port_set(ports: &[&PortSpec], protocol: Protocol) -> Option<String> {
     Some(format!("{{ {} }}", items.join(", ")))
 }
 
+/// Formats IPv4 addresses as an nftables set literal.
 fn ip_set(ips: &[Ipv4Addr]) -> String {
     let items: Vec<String> = ips.iter().map(Ipv4Addr::to_string).collect();
     format!("{{ {} }}", items.join(", "))

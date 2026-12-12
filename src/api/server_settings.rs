@@ -25,6 +25,7 @@ use crate::state::AppState;
 
 /// Exit status that tells systemd "restart me" (`RestartForceExitStatus`).
 pub const RESTART_EXIT_CODE: i32 = 75;
+/// How a setting is edited and shown in the UI.
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +44,7 @@ pub enum Kind {
     ReadOnly,
 }
 
+/// One editable entry of `config.toml`: its `section.key`, kind, UI grouping, label and help text.
 pub struct Field {
     pub key: &'static str,
     pub kind: Kind,
@@ -54,6 +56,7 @@ pub struct Field {
     pub page: Option<&'static str>,
 }
 
+/// Builds a plain field with no managing page.
 const fn f(
     key: &'static str,
     kind: Kind,
@@ -71,6 +74,7 @@ const fn f(
     }
 }
 
+/// Builds a field that another UI page manages when `config.toml` omits it (see `Field::page`).
 const fn managed(
     key: &'static str,
     kind: Kind,
@@ -89,6 +93,7 @@ const fn managed(
     }
 }
 
+/// The settings this page can edit. Only keys listed here can be read or changed through the API.
 pub const FIELDS: &[Field] = &[
     f(
         "network.bind_ranges",
@@ -263,10 +268,12 @@ pub const FIELDS: &[Field] = &[
     ),
 ];
 
+/// Looks up a field by its `section.key`.
 fn field(key: &str) -> Option<&'static Field> {
     FIELDS.iter().find(|f| f.key == key)
 }
 
+/// One field as sent to the UI: its definition plus the current value and whether the file sets it.
 #[derive(Serialize)]
 struct FieldView {
     key: &'static str,
@@ -282,6 +289,7 @@ struct FieldView {
     in_file: bool,
 }
 
+/// Response of `GET /api/server-settings`.
 #[derive(Serialize)]
 pub struct ServerSettingsView {
     /// Whether the caller may change anything here.
@@ -294,6 +302,7 @@ pub struct ServerSettingsView {
     fields: Vec<FieldView>,
 }
 
+/// Path of the config file recorded at startup.
 fn config_path(state: &AppState) -> Result<&Path, ApiError> {
     state
         .config_file()
@@ -303,11 +312,13 @@ fn config_path(state: &AppState) -> Result<&Path, ApiError> {
         })
 }
 
+/// Reads the whole config file.
 fn read_file(path: &Path) -> Result<String, ApiError> {
     std::fs::read_to_string(path)
         .map_err(|e| ApiError::Internal(format!("cannot read {}: {e}", path.display())))
 }
 
+/// Parses the config text as an editable TOML document (comments and layout are preserved on write).
 fn parse_doc(text: &str) -> Result<DocumentMut, ApiError> {
     text.parse::<DocumentMut>()
         .map_err(|e| ApiError::Internal(format!("config.toml is not valid TOML: {e}")))
@@ -321,6 +332,7 @@ fn get_item<'a>(doc: &'a DocumentMut, key: &str) -> Option<&'a toml_edit::Item> 
     }
 }
 
+/// Builds the UI view from the config text: values come from the parsed config, secrets are never included.
 fn view(
     state: &AppState,
     principal: &Principal,
@@ -379,6 +391,7 @@ pub async fn get(
     Ok(Json(view(&state, &principal, &text)?))
 }
 
+/// Only the primary admin (signed in with a password, not an API token) may change server settings.
 fn require_primary(state: &AppState, principal: &Principal) -> Result<(), ApiError> {
     if principal.is_primary(state) {
         Ok(())
@@ -500,6 +513,7 @@ fn write_config(path: &Path, text: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Body of the save request.
 #[derive(Deserialize)]
 pub struct SaveRequest {
     /// `"section.key": value` for each changed setting; `null` removes it.
@@ -557,6 +571,7 @@ pub async fn save(
     Ok(Json(view(&state, &principal, &new_text)?))
 }
 
+/// Body of the "move setting to its own page" request.
 #[derive(Deserialize)]
 pub struct MoveRequest {
     /// `admin.allowed_ips`, `admin.expose_admin_port`, `acme.contact_email`
