@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+/// Why a config file failed to load.
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("failed to read config file {0}: {1}")]
@@ -21,6 +22,7 @@ pub enum ConfigError {
     Validation(String),
 }
 
+/// The whole `config.toml`. Only `network`, `admin` and `acme` are required; hosts and port rules here only seed the database on first start.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub network: NetworkConfig,
@@ -61,24 +63,30 @@ pub struct Config {
     pub hosting: Option<HostingSeedConfig>,
 }
 
+/// Pools to create on first start (see `Config::hosting`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostingSeedConfig {
     #[serde(default)]
     pub pools: Vec<crate::hosting::model::HostingPool>,
 }
 
+/// Default syslog port (514).
 fn default_siem_port() -> u16 {
     514
 }
+/// Default syslog facility.
 fn default_siem_facility() -> String {
     "local0".into()
 }
+/// Default application name in syslog messages.
 fn default_siem_app_name() -> String {
     "rust-proxy".into()
 }
+/// Default size of the in-memory event queue.
 fn default_siem_queue_size() -> usize {
     4096
 }
+/// Default event categories forwarded: everything except per-request access events.
 fn default_siem_categories() -> Vec<String> {
     ["denied", "admin", "cert", "system"]
         .iter()
@@ -86,6 +94,7 @@ fn default_siem_categories() -> Vec<String> {
         .collect()
 }
 
+/// Transport used to reach the collector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SiemProtocol {
@@ -95,6 +104,7 @@ pub enum SiemProtocol {
     Tls,
 }
 
+/// Syslog header style: RFC 5424 (default) or the older RFC 3164.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SyslogFormat {
@@ -103,6 +113,7 @@ pub enum SyslogFormat {
     Rfc3164,
 }
 
+/// Format of the event body inside the syslog message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SiemMessageFormat {
@@ -268,6 +279,7 @@ impl SiemConfig {
     }
 }
 
+/// `[network]` section: bind ranges, client-IP handling for traffic behind another proxy, connection limits and timeouts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkConfig {
     /// IP ranges every `bind_ip` (admin UI, a host, or a port rule) must
@@ -346,28 +358,36 @@ pub struct NetworkConfig {
     pub http3: bool,
 }
 
+/// Default header the real client IP is read from, when the peer is a trusted proxy.
 fn default_client_ip_header() -> String {
     DEFAULT_CLIENT_IP_HEADER.to_string()
 }
 
+/// Default for the client-IP header name. (The default is the header Cloudflare sets.)
 pub const DEFAULT_CLIENT_IP_HEADER: &str = "cf-connecting-ip";
 
+/// Default for how long idle upstream connections are kept.
 fn default_upstream_keepalive_seconds() -> u64 {
     crate::proxy::pool::DEFAULT_UPSTREAM_KEEPALIVE_SECONDS
 }
 
+/// Default time a UDP passthrough "connection" may stay idle before being dropped, in seconds.
 pub const DEFAULT_UDP_IDLE_TIMEOUT_SECONDS: u64 = 120;
 
+/// Serde default for `udp_idle_timeout_seconds`.
 fn default_udp_idle_timeout_seconds() -> u64 {
     DEFAULT_UDP_IDLE_TIMEOUT_SECONDS
 }
 
+/// Default cap on simultaneous connections per client IP.
 pub const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 256;
 
+/// Serde default for `max_connections_per_ip`.
 fn default_max_connections_per_ip() -> usize {
     DEFAULT_MAX_CONNECTIONS_PER_IP
 }
 
+/// `[admin]` section: where the admin UI/API listens, the database and log locations, the optional owner login, and firewall exposure of the admin port.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminConfig {
     /// Defaults to 0.0.0.0 (every interface), not loopback -- the
@@ -465,30 +485,37 @@ pub struct AdminConfig {
     pub log_dir: Option<PathBuf>,
 }
 
+/// Default database location.
 fn default_db_path() -> PathBuf {
     PathBuf::from("/etc/rust-proxy/rust-proxy.db")
 }
 
+/// Default admin bind address (IPv4): all interfaces.
 fn default_admin_bind_ip_v4() -> Option<Ipv4Addr> {
     Some(Ipv4Addr::UNSPECIFIED)
 }
 
+/// Default admin bind address (IPv6): all interfaces.
 fn default_admin_bind_ip_v6() -> Option<Ipv6Addr> {
     Some(Ipv6Addr::UNSPECIFIED)
 }
 
+/// Default bind address (IPv4) for hosts and port rules: all interfaces.
 fn default_bind_ip_v4() -> Option<Ipv4Addr> {
     Some(Ipv4Addr::UNSPECIFIED)
 }
 
+/// Default bind address (IPv6) for hosts and port rules: all interfaces.
 fn default_bind_ip_v6() -> Option<Ipv6Addr> {
     Some(Ipv6Addr::UNSPECIFIED)
 }
 
+/// Default admin port.
 fn default_admin_bind_port() -> u16 {
     8084
 }
 
+/// Supported DNS providers for DNS-01 certificate challenges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DnsProviderKind {
@@ -513,6 +540,7 @@ impl Default for DnsProviderKind {
     }
 }
 
+/// `[acme]` section: the certificate authority, contact details and where certificates and the account key are stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcmeConfig {
     #[serde(default = "default_acme_directory")]
@@ -560,19 +588,24 @@ pub struct AcmeConfig {
     pub organizational_unit: Option<String>,
 }
 
+/// Default ACME server (the Let's Encrypt production directory).
 fn default_acme_directory() -> String {
     "https://acme-v02.api.letsencrypt.org/directory".to_string()
 }
+/// Default folder for issued certificates.
 fn default_cert_dir() -> PathBuf {
     PathBuf::from("/etc/rust-proxy/certs")
 }
+/// Default location of the ACME account key.
 fn default_account_key_path() -> PathBuf {
     PathBuf::from("/etc/rust-proxy/acme-account.key")
 }
+/// Default: renew certificates this many days before they expire.
 fn default_renew_before_days() -> i64 {
     30
 }
 
+/// Transport protocol of a port rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
@@ -580,6 +613,7 @@ pub enum Protocol {
     Udp,
 }
 
+/// One proxied site: the domain it answers for, the address it listens on, where requests go (upstream, redirect, static folder or fixed response) and its access controls.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxyHost {
     #[serde(default = "Uuid::new_v4")]
@@ -820,6 +854,7 @@ pub struct HostLocation {
 }
 
 impl HostLocation {
+    /// Checks a custom location: the path must be a plain absolute path with no `//`, backslashes, `?`, `#` or `..` segments.
     pub fn validate(&self) -> Result<(), String> {
         let p = &self.path;
         if !p.starts_with('/')
@@ -867,6 +902,7 @@ pub fn match_location<'a>(
         .max_by_key(|l| l.path.len())
 }
 
+/// HSTS `max-age` sent when HSTS is on: two years.
 pub const HSTS_MAX_AGE_SECS: u64 = 63_072_000;
 
 impl ProxyHost {
@@ -895,6 +931,7 @@ pub enum DefaultSiteMode {
     CustomHtml,
 }
 
+/// What to answer for requests that match no host.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DefaultSite {
     #[serde(default)]
@@ -906,8 +943,10 @@ pub struct DefaultSite {
 }
 
 impl DefaultSite {
+    /// Largest custom HTML page allowed for the default site.
     pub const MAX_HTML: usize = 64 * 1024;
 
+    /// Checks the default-site settings for the chosen mode (for example a valid redirect target).
     pub fn validate(&self) -> Result<(), String> {
         match self.mode {
             DefaultSiteMode::Redirect => {
@@ -937,13 +976,16 @@ pub struct FixedResponse {
     pub html: bool,
 }
 
+/// Serde default status for a fixed response.
 fn default_fixed_status() -> u16 {
     404
 }
 
 impl FixedResponse {
+    /// Largest fixed-response body allowed.
     pub const MAX_BODY: usize = 64 * 1024;
 
+    /// Checks a fixed response: status 200-599, and no body for 204, 205 and 304.
     pub fn validate(&self) -> Result<(), String> {
         if !(200..=599).contains(&self.status)
             || matches!(self.status, 204 | 205 | 304) && !self.body.is_empty()
@@ -994,6 +1036,7 @@ pub struct DenyFallback {
     pub allow_paths: Vec<String>,
 }
 
+/// Who a deny fallback applies to (see `DenyFallback::scope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DenyScope {
@@ -1007,6 +1050,7 @@ impl DenyFallback {
     /// same-site path (an open-redirect risk, see
     /// `proxy::login::sanitize_return_to`).
     pub fn validate(&self) -> Result<(), String> {
+        /// Checks that a path is a plain same-site path (leading `/`, not `//`, no traversal).
         fn check(p: &str, what: &str) -> Result<(), String> {
             if !p.starts_with('/')
                 || p.starts_with("//")
@@ -1064,6 +1108,7 @@ pub struct RedirectTarget {
     pub status: RedirectStatus,
 }
 
+/// HTTP status used by a host's redirect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RedirectStatus {
@@ -1124,6 +1169,7 @@ pub struct AclList {
     pub mobile_pass_firewall: bool,
 }
 
+/// The kinds of access list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AclKind {
@@ -1151,13 +1197,16 @@ pub enum AclKind {
     IpBlock,
 }
 
+/// Serde default for HTTPS port.
 fn default_https_port() -> u16 {
     443
 }
+/// Serde default: `true`.
 fn default_true() -> bool {
     true
 }
 
+/// How a certificate is validated for a host: automatic choice, HTTP-01, or DNS-01.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AcmeChallengeType {
@@ -1179,6 +1228,7 @@ pub fn is_wildcard_domain(domain: &str) -> bool {
     domain.starts_with("*.")
 }
 
+/// A rule that forwards a port or port range straight to a target (or opens it only through the firewall), not tied to a host name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortRule {
     #[serde(default = "Uuid::new_v4")]
@@ -1212,6 +1262,7 @@ pub struct PortRule {
 }
 
 impl PortRule {
+    /// True if the rule covers more than one port.
     pub fn is_range(&self) -> bool {
         self.port_end != self.port_start
     }
@@ -1258,6 +1309,7 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Checks the whole configuration: SIEM settings, bind addresses, ports and the hosts and port rules it contains. Used when loading and when the settings page saves.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if let Some(siem) = &self.siem {
             siem.validate().map_err(ConfigError::Validation)?;
@@ -1392,10 +1444,12 @@ pub fn host_bind_ips(host: &ProxyHost) -> impl Iterator<Item = IpAddr> {
     dual_bind_ips(host.bind_ip_v4, host.bind_ip_v6)
 }
 
+/// The addresses (IPv4 and/or IPv6) a port rule listens on.
 pub fn port_rule_bind_ips(rule: &PortRule) -> impl Iterator<Item = IpAddr> {
     dual_bind_ips(rule.bind_ip_v4, rule.bind_ip_v6)
 }
 
+/// Turns an optional IPv4 and an optional IPv6 address into the list of addresses to bind.
 fn dual_bind_ips(v4: Option<Ipv4Addr>, v6: Option<Ipv6Addr>) -> impl Iterator<Item = IpAddr> {
     [v4.map(IpAddr::V4), v6.map(IpAddr::V6)]
         .into_iter()
@@ -1452,6 +1506,7 @@ pub(crate) fn validate_redirect_target(target: &str) -> Result<(), ConfigError> 
     Ok(())
 }
 
+/// Checks that `ip` is inside the allowed `network.bind_ranges` of its own family. Unspecified addresses and families with no configured ranges are always accepted.
 pub(crate) fn validate_bind_ip(
     allowed: &[IpNet],
     ip: IpAddr,
@@ -1520,6 +1575,7 @@ pub(crate) fn validate_dual_bind(
     Ok(())
 }
 
+/// Rejects port 0.
 fn validate_port(port: u16, ctx: &str) -> Result<(), ConfigError> {
     if port == 0 {
         return Err(ConfigError::Validation(format!("{ctx} must not be 0")));
