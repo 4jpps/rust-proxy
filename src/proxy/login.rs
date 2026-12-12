@@ -23,13 +23,16 @@ use subtle::ConstantTimeEq;
 
 use crate::config::HostAuth;
 
+/// Name of the per-host login session cookie (distinct from the admin UI's cookie).
 pub const SESSION_COOKIE: &str = "rust_proxy_host_session";
 /// A fixed, unlikely-to-collide path every login-gated host's listener
 /// intercepts specially, the same way `acme::http01`'s challenge path is
 /// a reserved-by-convention namespace under `/.well-known/`.
 pub const LOGIN_SUBMIT_PATH: &str = "/.rust-proxy/login";
+/// Per-host login sessions last 12 hours.
 pub const SESSION_LIFETIME_SECS: i64 = 12 * 3600;
 
+/// What a host login cookie carries: the host it was issued for, the username and an expiry (Unix seconds). Signed, not encrypted.
 #[derive(Debug, Serialize, Deserialize)]
 struct SessionPayload {
     domain: String,
@@ -37,6 +40,7 @@ struct SessionPayload {
     exp: i64,
 }
 
+/// JSON body posted by the login form. `return_to` is where to send the user afterwards (checked before use).
 #[derive(Debug, Deserialize)]
 pub struct LoginSubmission {
     pub username: String,
@@ -45,6 +49,7 @@ pub struct LoginSubmission {
     pub return_to: String,
 }
 
+/// Default `return_to`: the site root.
 fn default_return_to() -> String {
     "/".to_string()
 }
@@ -75,6 +80,7 @@ pub fn verify_credentials_any(credentials: &[HostAuth], username: &str, password
         .any(|auth| verify_credentials(auth, username, password))
 }
 
+/// Creates a signed session token (`payload.signature`) for a user of host `domain`. The signing key is derived from the admin session secret.
 pub fn sign_session(admin_session_secret: &str, domain: &str, username: &str) -> String {
     let key = derive_key(admin_session_secret);
     let payload = SessionPayload {
@@ -113,12 +119,14 @@ pub fn verify_session(admin_session_secret: &str, domain: &str, token: &str) -> 
     payload.domain == domain && payload.exp >= chrono::Utc::now().timestamp()
 }
 
+/// HMAC-SHA256 of `data` keyed with the derived session key.
 fn hmac_sign(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
 }
 
+/// Escapes text for use in HTML content or attribute values.
 pub(super) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")

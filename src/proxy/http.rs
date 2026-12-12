@@ -17,6 +17,7 @@ use hyper_util::rt::TokioIo;
 use crate::config::{RedirectStatus, RedirectTarget};
 use crate::state::AppState;
 
+/// Boxed error type used for request/response bodies in this module.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Both a plain `TcpStream` and a `tokio_rustls` TLS-wrapped one need to
@@ -65,6 +66,7 @@ pub struct UpstreamOptions<'a> {
     pub pool: Option<&'a std::sync::Arc<super::pool::UpstreamPool>>,
 }
 
+/// True if the request asks for a WebSocket upgrade (`Upgrade: websocket` plus `Connection: upgrade`, tokens compared case-insensitively). Such requests are handled by tunnelling instead of normal forwarding.
 pub fn is_websocket_upgrade<B>(req: &Request<B>) -> bool {
     let has_upgrade_header = req
         .headers()
@@ -563,6 +565,7 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Maps a file extension to a Content-Type for static-file hosts; unknown extensions get `application/octet-stream`.
 fn content_type_for(path: &Path) -> &'static str {
     match path
         .extension()
@@ -590,6 +593,7 @@ fn content_type_for(path: &Path) -> &'static str {
     }
 }
 
+/// Plain 404 page for static-file hosts.
 fn static_not_found_response() -> Response<BoxBody<Bytes, hyper::Error>> {
     let body = "<!doctype html><html><head><title>Not found</title></head>\
         <body><h1>404 Not Found</h1></body></html>";
@@ -703,6 +707,7 @@ pub async fn serve_static_response<B>(
     }
 }
 
+/// Result of parsing a `Range` header against a file length.
 #[derive(Debug, PartialEq, Eq)]
 enum ByteRange {
     /// Inclusive first and last byte.
@@ -765,9 +770,11 @@ struct FileBody {
     done: bool,
 }
 
+/// Size of each read from disk when streaming a file.
 const FILE_CHUNK: usize = 64 * 1024;
 
 impl FileBody {
+    /// Wraps an open file, sending at most `limit` bytes.
     fn new(file: tokio::fs::File, limit: u64) -> Self {
         Self {
             file: tokio::io::AsyncReadExt::take(file, limit),
@@ -778,6 +785,7 @@ impl FileBody {
 }
 
 impl hyper::body::Body for FileBody {
+    /// Streams the next chunk of the file; a read error or EOF ends the body.
     type Data = Bytes;
     type Error = hyper::Error;
 
