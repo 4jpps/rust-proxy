@@ -415,6 +415,8 @@ footer.foot{margin-top:var(--s-7);color:var(--text-faint);font-size:var(--fs-xs)
 
 <div id="toasts" role="region" aria-label="Notifications" aria-live="polite"></div>
 <script>
+// Admin UI, part 1: small helpers shared by every page (escaping, formatting, API calls, toasts, forms, the side drawer).
+// This file is the whole UI: one page, no build step, served by the daemon at `/`.
 'use strict';
 // Every value interpolated into innerHTML below is admin/API-token-supplied
 // data (domains, names, descriptions, ...), not this script's own
@@ -426,6 +428,7 @@ function esc(s) {
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 
+// Icon paths (inline SVG, 24x24 viewBox), keyed by name; `icon(name)` wraps one in an `<svg>`.
 const ICONS = {
   overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   sites: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/>',
@@ -440,13 +443,16 @@ const ICONS = {
   inbox: '<path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1 3h6l1-3h5"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.9.6-1.5 1.1-1.5 2.2M12 17h.01"/>',
 };
+// Returns the SVG markup for the named icon.
 function icon(n) {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 }
 
 /* ------------------------------------------------------------- formatting */
+// Date and date-time formatting for ISO timestamps; invalid values show a dash.
 const fmtDate = (s) => { const d = new Date(s); return isNaN(d) ? '—' : d.toLocaleDateString(); };
 const fmtDT = (s) => { const d = new Date(s); return isNaN(d) ? '—' : d.toLocaleString(); };
+// Turns an ISO timestamp into a short "5m ago" style text.
 function ago(iso) {
   const d = new Date(iso); if (isNaN(d)) return 'never';
   const s = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
@@ -455,7 +461,9 @@ function ago(iso) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
 }
+// Small coloured status label. `kind` picks the style (ok, warn, info...).
 const pill = (kind, text) => `<span class="pill ${kind}">${esc(text)}</span>`;
+// Badge for a hosting class name (`standard`, `ham`, or anything else).
 const classBadge = (name) => `<span class="badge ${name === 'ham' ? 'ham' : name === 'standard' ? '' : 'neutral'}">${esc(name)}</span>`;
 
 /* ------------------------------------------------------------------- api */
@@ -470,11 +478,13 @@ const PLAIN_ERRORS = [
   [/^HTTP 5\d\d$/, 'RustProxy hit an internal error. Try again; if it keeps happening, check the server log.'],
   [/^HTTP 403$/, "Your account isn't allowed to do that."],
 ];
+// Prefixes a known error with a plain explanation (see `PLAIN_ERRORS`) and keeps the original text after it.
 function plainError(msg) {
   const m = String(msg || '');
   const hit = PLAIN_ERRORS.find(([re]) => re.test(m));
   return hit && hit[1] !== m ? `${hit[1]} (${m})` : m;
 }
+// `fetch` wrapper: sends JSON, shows the login screen on a 401 and turns network failures into a readable error.
 async function api(path, opts) {
   const o = Object.assign({}, opts);
   o.headers = Object.assign({ 'Content-Type': 'application/json' }, o.headers);
@@ -483,14 +493,17 @@ async function api(path, opts) {
   if (resp.status === 401) { showLogin(); throw new Error('unauthenticated'); }
   return resp;
 }
+// Extracts the `error` text from a failed response.
 async function errMsg(r) {
   try { const j = await r.json(); return plainError(j.error || `HTTP ${r.status}`); } catch (_) { return plainError(`HTTP ${r.status}`); }
 }
+// GET `path` and return the parsed JSON; throws with a readable message on failure.
 async function jget(path) {
   const r = await api(path);
   if (!r.ok) throw new Error(await errMsg(r));
   return r.json();
 }
+// Send `method` to `path` with an optional JSON body; returns parsed JSON (or null for an empty reply) and throws on failure.
 async function send(method, path, body) {
   const r = await api(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!r.ok) throw new Error(await errMsg(r));
@@ -499,6 +512,7 @@ async function send(method, path, body) {
 }
 
 /* ----------------------------------------------------------------- toasts */
+// Shows a short notification; errors stay until dismissed, others disappear by themselves. At most four are shown.
 function toast(msg, kind = 'info') {
   const wrap = $('#toasts');
   while (wrap.children.length >= 4) wrap.firstElementChild.remove();
@@ -516,11 +530,13 @@ function toast(msg, kind = 'info') {
   }
   wrap.appendChild(el);
 }
+// Standard `.catch` handler: shows the error as a toast (a 401 is already handled by the login screen).
 const fail = (e) => { if (e && e.message !== 'unauthenticated') toast(e.message || 'Request failed', 'error'); };
 
 /* ------------------------------------------------------------ help links */
 // Each links one plain-language guide page on the RustProxy wiki.
 const wikiUrl = (slug) => `https://wiki.jpps.us/jpps/rust-proxy/${encodeURIComponent(slug)}`;
+// Builds a link to a guide page on the project wiki.
 const helpLink = (slug, what) => `<a class="help-link" href="${wikiUrl(slug)}" target="_blank" rel="noopener" title="Open the guide: ${esc(what)}" aria-label="Guide: ${esc(what)}">${icon('help')}</a>`;
 
 /* ------------------------------------------------------- firewall preview */
@@ -549,6 +565,7 @@ async function firewallCheck(overrides, saveLabel) {
     wide: !!rows,
   });
 }
+// Creates a random UUID for new client-side records.
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : '00000000-0000-4000-8000-' + String(Date.now()).padStart(12, '0').slice(-12));
 
 /* ------------------------------------------------------- confirm dialogue */
@@ -590,6 +607,7 @@ $('#confirm-form').addEventListener('submit', (e) => {
 });
 
 /* ------------------------------------------------------------ form helpers */
+// Form field builders: text input (`fld`), textarea (`ta`), select (`sel`), checkbox (`chk`). Each returns HTML with label and help text.
 function fld({ name, label, type = 'text', value = '', placeholder = '', required = false, help = '', wide = false, mono = false, attrs = '' }) {
   const id = `f-${name}`;
   return `<div class="field${wide ? ' wide' : ''}"><label for="${id}"${required ? ' class="req"' : ''}>${esc(label)}</label>` +
@@ -608,6 +626,7 @@ function sel({ name, label, options, value = '', help = '', wide = false, requir
 function chk({ name, label, checked = false, help = '', id = '', value = '' }) {
   return `<label class="chk"><input type="checkbox" name="${name}"${value !== '' ? ` value="${esc(value)}"` : ''}${id ? ` id="${id}"` : ''}${checked ? ' checked' : ''}><span>${esc(label)}${help ? `<small>${esc(help)}</small>` : ''}</span></label>`;
 }
+// Shows or clears an inline validation message under a form field.
 function setFieldError(el, msg) {
   const f = el.closest('.field'); if (!f) return;
   clearFieldError(el);
@@ -622,12 +641,14 @@ function clearFieldError(el) {
   f.classList.remove('invalid'); el.removeAttribute('aria-invalid');
   $$('.field-error', f).forEach((n) => n.remove());
 }
+// Validates one field (required, pattern and so on) and shows its error.
 function validateOne(el) {
   if (!el.willValidate || el.disabled || el.type === 'checkbox' || el.type === 'radio') return true;
   if (el.checkValidity()) { clearFieldError(el); return true; }
   setFieldError(el, el.validity.valueMissing ? 'This field is required.' : el.validationMessage);
   return false;
 }
+// Validates every field in a form; returns true if all are valid.
 function validateForm(form) {
   let first = null;
   for (const el of Array.from(form.elements)) {
@@ -637,6 +658,7 @@ function validateForm(form) {
   if (first) first.focus();
   return !first;
 }
+// Shows an error banner at the top of a form.
 function showFormError(form, msg) {
   clearFormError(form);
   const p = document.createElement('p'); p.className = 'form-error'; p.setAttribute('role', 'alert'); p.textContent = msg;
@@ -645,11 +667,13 @@ function showFormError(form, msg) {
   host.scrollTop = 0;
 }
 function clearFormError(form) { $$('.form-error', form).forEach((n) => n.remove()); }
+// Switches off the browser's own validation and validates fields as the user leaves them.
 function wireForm(form) {
   form.setAttribute('novalidate', '');
   form.addEventListener('focusout', (e) => { const t = e.target; if (t.matches && t.matches('input,select,textarea') && (t.required || t.value)) validateOne(t); });
   form.addEventListener('input', (e) => { if (e.target.closest && e.target.closest('.field.invalid')) clearFieldError(e.target); });
 }
+// Marks a button busy (spinner, disabled look) while a request runs, and restores its label afterwards.
 function setBusy(btn, on, label) {
   if (!btn) return;
   btn.classList.toggle('busy', on);
@@ -672,6 +696,7 @@ function pageForm(form, work) {
 
 /* ----------------------------------------------------------------- drawer */
 let DW = null;
+// Opens the side drawer with `title` and `body` HTML. With `onSubmit`, the body is wrapped in a form: the handler runs on Save, the drawer closes unless it returns `false`, and errors are shown in the form. `onOpen` runs after the drawer is shown.
 function openDrawer({ title, body, submitLabel = 'Save', onSubmit = null, onOpen = null }) {
   const dlg = $('#drawer'), main = $('#drawer-main');
   const mine = (DW = { dirty: false, busy: false });
@@ -709,7 +734,9 @@ function openDrawer({ title, body, submitLabel = 'Save', onSubmit = null, onOpen
   }
   return main;
 }
+// Closes the drawer without asking.
 function closeDrawer() { DW = null; const d = $('#drawer'); if (d.open) d.close(); }
+// Closes the drawer, asking first if there are unsaved changes.
 async function requestCloseDrawer() {
   if (!DW || DW.busy) return;
   if (DW.dirty) {
@@ -730,11 +757,17 @@ $('#drawer').addEventListener('click', (e) => {
 });
 </script>
 <script>
+// Admin UI, part 2: the data loaders, the section/page table, routing, and one render function per page.
+// Page functions named `pXxx` return HTML for a page; `afterXxx` attach event handlers once it is on screen.
 /* ------------------------------------------------------------------ state */
+// Fetched data keyed by loader name (see `LOADERS`).
 const D = {};            // fetched data, keyed by LOADERS name
+// Last load error per loader key.
 const ERR = {};          // last load error per key
 const TRIED = new Set(); // keys whose first load has finished
+// Small UI state that survives re-renders: filters, sort order, and one-time secrets shown once after creation.
 const UI = { hostFilter: '', hostSort: 'name', allocPool: '', reveal: null, tbIssued: null, hostingSyncing: false };
+// Every API call the pages need, keyed by name. A page lists the keys it needs and the loader fetches them in parallel.
 const LOADERS = {
   dash: () => jget('/api/dashboard'),
   hosts: () => jget('/api/hosts'),
@@ -771,11 +804,16 @@ const LOADERS = {
 // Loaded only when their page is opened: they call out to TrustBridge.
 const LAZY_KEYS = new Set(['tb', 'tbCerts']);
 const ADMIN_KEYS = new Set(['tokens', 'users']);
+// The signed-in user, from `/api/me`.
 const ME = { username: '', role: 'viewer', via: '', primary: false };
+// Role ranking. The server enforces roles; the UI only hides what a role can't use.
 const ROLE_RANK = { viewer: 0, operator: 1, admin: 2 };
+// True if the signed-in role is at least `min`.
 const hasRole = (min) => (ROLE_RANK[ME.role] ?? 0) >= ROLE_RANK[min];
 const ALL_KEYS = Object.keys(LOADERS);
+// Loader keys to fetch at startup: all except lazy ones, and the admin-only ones unless the user is an admin.
 const allKeys = () => ALL_KEYS.filter((k) => !LAZY_KEYS.has(k) && (!ADMIN_KEYS.has(k) || hasRole('admin')));
+// Fetches the given loader keys in parallel into `D`. A failed key records its error and doesn't stop the others.
 async function load(keys) {
   await Promise.all(keys.map(async (k) => {
     try { D[k] = await LOADERS[k](); delete ERR[k]; }
@@ -783,9 +821,12 @@ async function load(keys) {
     finally { TRIED.add(k); }
   }));
 }
+// Reloads data (the given keys, or all) and re-renders the current page.
 async function refresh(...keys) { await load(keys.length ? keys : allKeys()); renderPage(); }
+// Lookup tables by ID for access lists and DNS credentials.
 const aclById = () => Object.fromEntries((D.acls || []).map((a) => [a.id, a]));
 const credById = () => Object.fromEntries((D.dnsCreds || []).map((c) => [c.id, c]));
+// Finds the certificate for `domain`: an exact match, else the wildcard for its parent domain.
 function certFor(domain) {
   const m = Object.fromEntries((D.certs || []).map((c) => [c.domain.toLowerCase(), c]));
   const d = String(domain || '').trim().toLowerCase();
@@ -795,12 +836,15 @@ function certFor(domain) {
 }
 
 /* -------------------------------------------------------- shared renderers */
+// Placeholder shown while a page's data is loading.
 function skeleton() {
   return '<div class="grid" aria-busy="true" aria-label="Loading">' + [0, 1, 2, 3].map(() => '<span class="skel" style="height:48px"></span>').join('') + '</div>';
 }
+// Empty-list message with an optional call-to-action.
 function emptyState({ ic = 'inbox', title, text, cta = null }) {
   return `<div class="empty">${icon(ic)}<h3>${esc(title)}</h3><p>${esc(text)}</p>${cta ? `<button type="button" class="btn primary" data-act="${cta.act}">${icon('plus')}${esc(cta.label)}</button>` : ''}</div>`;
 }
+// Error message with a retry button for the given loader keys.
 function errorState(keys) {
   const k = keys.find((x) => ERR[x] && D[x] == null);
   const msg = ERR[k] === 'HTTP 404' ? 'This server build does not have that API.' : ERR[k];
@@ -812,15 +856,19 @@ function gate(keys, fn) {
   if (keys.some((k) => ERR[k] && D[k] == null)) return errorState(keys);
   return fn();
 }
+// Builds a table from column headers and row HTML.
 function table(cols, rows) {
   return `<div class="table-wrap"><table class="tbl cards"><thead><tr>${cols.map((c) => `<th scope="col"${c.cls ? ` class="${c.cls}"` : ''}>${c.sr ? `<span class="sr-only">${esc(c.l)}</span>` : esc(c.l)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
+// Table helpers: data cell, actions cell, and an action button. Buttons carry `data-act` and are dispatched through `ACTIONS`.
 const td = (label, html, cls = '') => `<td data-label="${esc(label)}"${cls ? ` class="${cls}"` : ''}>${html}</td>`;
 const actsTd = (html) => `<td class="acts" data-label="Actions">${html}</td>`;
 const abtn = (act, id, label, cls = '', extra = '') => `<button type="button" class="btn sm ${cls}" data-act="${act}" data-id="${esc(id)}"${extra}>${esc(label)}</button>`;
+// Display helpers for bind addresses, list names and list kinds.
 const bindText = (o) => [o.bind_ip_v4, o.bind_ip_v6].filter(Boolean).map(esc).join(' / ') || '—';
 const aclNames = (ids) => (ids || []).map((id) => (aclById()[id] ? esc(aclById()[id].name) : '(deleted)')).join(', ');
 const aclKindLabel = (k) => (k === 'login' ? 'Login' : k === 'client_cert' ? 'Client cert' : k === 'ip_block' ? 'IP block' : 'IP allow');
+// Certificate expiry label: expired, expiring soon (30 days or less) or valid.
 function certPill(days) {
   if (days <= 0) return pill('error', 'Expired');
   if (days <= 30) return pill('warn', `Expiring · ${days}d`);
@@ -828,6 +876,7 @@ function certPill(days) {
 }
 
 /* ------------------------------------------------------------ nav & router */
+// The navigation tree: sections, their pages, the data each page needs (`keys`), the role needed to change it (`write`) or even see it (`only`), top-bar actions, and the render and `after` functions.
 const SECTIONS = {
   overview: { label: 'Overview', icon: 'overview', pages: null, help: 'troubleshooting', render: pOverview, keys: ['dash', 'hosts', 'certs'] },
   sites: {
@@ -870,6 +919,7 @@ function applyRole() {
   for (const [k, s] of Object.entries(SECTIONS)) if (ALL_PAGES[k]) s.pages = ALL_PAGES[k].filter((x) => !x.only || hasRole(x.only));
 }
 let route = { s: 'overview', p: null };
+// Reads the current section and page from the URL hash (`#/section/page`), falling back to the first one.
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   const s = Object.prototype.hasOwnProperty.call(SECTIONS, parts[0]) ? parts[0] : 'overview';
@@ -878,9 +928,11 @@ function parseRoute() {
   if (pages) p = (pages.find((x) => x.id === parts[1]) || pages[0]).id;
   return { s, p };
 }
+// Builds the side navigation.
 function buildNav() {
   $('#nav').innerHTML = Object.entries(SECTIONS).map(([id, s]) => `<a href="#/${id}" data-s="${id}">${icon(s.icon)}<span>${esc(s.label)}</span></a>`).join('');
 }
+// Draws the page frame: heading, action buttons and tabs, then renders the page.
 function renderChrome() {
   route = parseRoute();
   const sec = SECTIONS[route.s];
@@ -894,6 +946,7 @@ function renderChrome() {
   document.title = `${sec.label}${page ? ' · ' + page.label : ''} · RustProxy`;
   renderPage();
 }
+// Renders the current page once its data is loaded (or an error/loading state), strips edit controls for read-only roles, and runs the page's `after` handler.
 function renderPage() {
   const sec = SECTIONS[route.s];
   const def = sec.pages ? sec.pages.find((x) => x.id === route.p) : sec;
@@ -923,6 +976,7 @@ $('#main').addEventListener('keydown', (e) => {
   const next = tabs[(tabs.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
   e.preventDefault(); next.focus(); next.click();
 });
+// Click actions by name: the `data-act` value of a clicked element selects the handler.
 const ACTIONS = {};
 $('#main').addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
@@ -933,6 +987,7 @@ $('#main').addEventListener('click', (e) => {
 ACTIONS.retry = () => { const s = SECTIONS[route.s]; const def = s.pages ? s.pages.find((x) => x.id === route.p) : s; refresh(...def.keys); };
 
 /* --------------------------------------------------------------- overview */
+// Overview page: counts, expiring certificates and hosting summary.
 function pOverview() {
   const d = D.dash, hosts = D.hosts || [], certs = D.certs || [];
   const expiring = certs.filter((c) => c.days_remaining <= 30).sort((a, b) => a.days_remaining - b.days_remaining);
@@ -967,17 +1022,20 @@ function pOverview() {
 }
 
 /* ----------------------------------------------------------------- hosts */
+// Short text for where a host sends requests (upstream, redirect target, static folder or fixed response).
 function hostTarget(h) {
   if (h.redirect) return `<span class="m">→ ${esc(h.redirect.target)}</span><span class="sub">redirect ${h.redirect.status === 'temporary' ? '302' : '301'}</span>`;
   if (h.static_root) return `<span class="m">${esc(h.static_root)}</span><span class="sub">static files</span>`;
   if (h.fixed_response) return `<span class="m">${esc(h.fixed_response.status)} response</span><span class="sub">${h.fixed_response.status === 404 ? '404 host' : 'fixed response'}</span>`;
   return `<span class="m">${esc(h.upstream)}</span>${h.upstream_https ? `<span class="sub">https${h.upstream_tls_verify ? '' : ', unverified'}</span>` : ''}`;
 }
+// TLS status text for a host.
 function hostTls(h) {
   const c = certFor(h.domain);
   if (c) return certPill(c.days_remaining);
   return h.acme_enabled ? pill('warn', 'Awaiting cert') : pill('off', 'No cert');
 }
+// Sites > Hosts page: the host list with filter and sort.
 function pHosts() {
   // Soonest-expiring first puts the sites that need attention on top; no
   // certificate at all counts as most urgent.
@@ -1000,6 +1058,7 @@ function pHosts() {
     <span class="faint" id="host-count"></span></div>` +
     table([{ l: 'Domain' }, { l: 'Sends to' }, { l: 'Address' }, { l: 'HTTPS' }, { l: 'State' }, { l: 'Actions', sr: true }], rows);
 }
+// Wires the host filter and sort controls.
 function afterHosts(root) {
   const inp = $('#host-filter', root); if (!inp) return;
   const apply = () => {
@@ -1023,6 +1082,7 @@ ACTIONS['host-del'] = async (el) => {
   try { await send('DELETE', `/api/hosts/${h.id}`); toast(`Deleted ${h.domain}`, 'ok'); await refresh('hosts', 'dash'); } catch (e) { fail(e); }
 };
 
+// Builds a bind-address select for one IP family: none, all interfaces, or one of the machine's own addresses.
 function bindSelect(name, label, family, current) {
   const wc = family === 4 ? '0.0.0.0' : '::';
   const ips = (D.localIps || []).filter((ip) => (family === 6) === ip.address.includes(':'));
@@ -1037,8 +1097,10 @@ const SITE_TYPES = [
   ['static', 'Static files', 'Serve a folder of files'],
   ['fixed', 'Maintenance / 404', 'Show a fixed page or message'],
 ];
+// Which kind of site a host is: fixed response, redirect, static files or proxy.
 const siteType = (h) => (h.fixed_response ? 'fixed' : h.redirect ? 'redirect' : h.static_root ? 'static' : 'app');
 const MAINTENANCE_PAGE = '<!doctype html>\n<title>Down for maintenance</title>\n<h1>Down for maintenance</h1>\n<p>We will be back shortly.</p>';
+// Builds the add/edit host form for the given site type.
 function hostFormHTML(h, type) {
   const creds = [['', 'auto (only if exactly one exists)'], ...(D.dnsCreds || []).map((c) => [c.id, `${c.name} (${c.provider})`])];
   const acls = D.acls || [];
@@ -1168,12 +1230,14 @@ function collectHost(form, asType) {
     enabled: on('enabled'),
   };
 }
+// Parses the custom-locations text box (one `path upstream [https|https-insecure]` per line) into objects.
 function parseLocations(text) {
   return text.split('\n').map((l) => l.trim()).filter(Boolean).map((line) => {
     const [path, upstream, mode] = line.split(/\s+/);
     return { path, upstream: upstream || '', upstream_https: mode === 'https' || mode === 'https-insecure', upstream_tls_verify: mode !== 'https-insecure' };
   });
 }
+// Starting values for a new host.
 const HOST_DEFAULTS = { domain: '', bind_ip_v4: '0.0.0.0', bind_ip_v6: '::', bind_port: 443, upstream: '', upstream_https: false, upstream_tls_verify: true, upstream_preserve_host: true, websockets: false, force_https: true, enabled: true, acme_enabled: true, acme_challenge_type: 'auto', acl_ids: [], rewrite_samesite_none_cookies: false, pass_client_cert_header: false, deny_fallback: null, locations: [], block_exploits: false, fixed_response: null, hsts: false, hsts_subdomains: false };
 // `preset` fills a new site (e.g. the 404 host); `clone` copies an existing
 // site into a new one.
@@ -1245,6 +1309,7 @@ ACTIONS['host-clone'] = async (el) => {
 };
 
 /* ----------------------------------------------------------- certificates */
+// Sites > Certificates page.
 function pCerts() {
   const certs = D.certs || [], sa = D.standalone || [], cr = credById();
   // Auto-SSL renews a certificate when an enabled site with Auto-SSL on, or
@@ -1291,6 +1356,7 @@ ACTIONS['cert-upload'] = () => openDrawer({
   },
 });
 ACTIONS['cert-issue'] = async () => { await ensure(['dnsCreds']); openCertIssue(); };
+// Opens the drawer to issue a standalone (for example wildcard) certificate.
 const openCertIssue = () => openDrawer({
   title: 'Issue DNS-01 certificate', submitLabel: 'Issue certificate',
   body: `<div class="fgrid">${fld({ name: 'domain', label: 'Domain', placeholder: '*.example.com', required: true, wide: true, mono: true })}
@@ -1307,6 +1373,7 @@ const openCertIssue = () => openDrawer({
 });
 
 /* ---------------------------------------------------------- DNS credentials */
+// DNS providers offered in the UI, as value and label.
 const DNS_PROVIDERS = [['cloudflare', 'Cloudflare'], ['digitalocean', 'DigitalOcean'], ['hetzner', 'Hetzner'], ['duckdns', 'DuckDNS'], ['godaddy', 'GoDaddy'], ['namecheap', 'Namecheap'], ['route53', 'Route53 (AWS)'], ['rfc2136', 'RFC 2136 (Knot, BIND, own server)']];
 // Cloudflare/DigitalOcean/Hetzner/DuckDNS/GoDaddy take one opaque token;
 // Namecheap and Route53 pack several parts into that same single `token`
@@ -1334,6 +1401,7 @@ const DNS_PROVIDER_FIELDS = {
     { key: 'zone', label: 'Zone (optional)', placeholder: 'found from the server if blank', type: 'text' },
   ],
 };
+// Shows the credential fields the chosen DNS provider needs.
 function renderDnsCredentialFields(container, provider) {
   const fields = DNS_PROVIDER_FIELDS[provider] || DNS_PROVIDER_FIELDS.cloudflare;
   const pre = container.id || 'dns';
@@ -1347,6 +1415,7 @@ function packDnsCredentialToken(container, provider) {
   if (provider === 'rfc2136') return [get('server'), get('key_name'), get('algorithm') || 'hmac-sha256', get('secret'), get('zone')].map((v) => v.trim()).join('|');
   return get('token');
 }
+// Sites > DNS credentials page.
 function pDns() {
   const creds = D.dnsCreds || [];
   if (!creds.length) return emptyState({ ic: 'sites', title: 'No DNS credentials', text: 'Add a credential so sites and wildcard certificates can use the dns-01 challenge.', cta: { label: 'Add credential', act: 'dns-add' } });
@@ -1378,9 +1447,13 @@ ACTIONS['dns-add'] = () => openDrawer({
 
 /* ---------------------------------------------------------------- helpers */
 let AUTHED = false;
+// Loads any of these keys that haven't been tried yet (for pages opened on demand).
 async function ensure(keys) { const need = keys.filter((k) => !TRIED.has(k)); if (need.length) await load(need); }
+// True if the key loaded without error.
 const firstTried = (k) => TRIED.has(k) && !ERR[k];
+// Splits text on newlines and commas into trimmed, non-empty items.
 const lines = (s) => String(s || '').split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+// Copies text to the clipboard and shows a toast.
 async function copyText(text, what = 'Copied') {
   try { await navigator.clipboard.writeText(text); toast(what, 'ok'); }
   catch (_) { toast('Copy failed: select the text and copy it manually.', 'warn'); }
@@ -1389,15 +1462,20 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-copy]');
   if (b) copyText(b.dataset.copy);
 });
+// One key/value row in a details list, optionally with a copy button.
 const kv = (k, v, copy = false) => `<div class="kv"><dt>${esc(k)}</dt><dd><span class="mono">${esc(v)}</span>${copy ? `<button type="button" class="icon-btn" data-copy="${esc(v)}" aria-label="Copy ${esc(k)}">${icon('copy')}</button>` : ''}</dd></div>`;
+// Checkbox list of access lists to select from.
 const aclPicker = (acls, selected, name = 'acl_ids') => acls.length
   ? `<div class="pick" role="group" aria-label="Access lists">${acls.map((a) => chk({ name, value: a.id, label: `${a.name} (${aclKindLabel(a.kind)})`, checked: selected.has(a.id) })).join('')}</div>`
   : '<p class="help">No matching access lists exist yet. Create one under Network, Access lists.</p>';
 
 /* --------------------------------------------------------------- hosting */
+// Text for what an allocation forwards.
 const fwdText = (a) => (a.forward === 'all' ? 'All ports' : (a.ports || []).map((p) => `${p.protocol}/${p.port_start === p.port_end ? p.port_start : p.port_start + '-' + p.port_end}${p.vm_port ? ' \u2192 ' + p.vm_port : ''}`).join(', ') || 'No ports');
+// Display style and label for allocation states.
 const stateKind = { active: 'ok', reserved: 'info', disabled: 'off' };
 const stateLabel = { active: 'Active', reserved: 'Reserved', disabled: 'Disabled' };
+// Banner with the hosting sync state: last sync failed, hosting idle (no pools), or in sync.
 function syncBanner() {
   const s = D.hstatus;
   if (!s) return '';
@@ -1405,6 +1483,7 @@ function syncBanner() {
   if (s.inert) return `<div class="banner warn" role="status"><div class="grow"><b>Hosting is idle.</b> No pools are configured on this host, so nothing is applied yet.</div></div>`;
   return `<div class="banner ok" role="status"><div class="grow">Forwarding is in sync${s.last_sync_at ? ` · last applied ${esc(ago(s.last_sync_at))}` : ''} · ${esc(s.active_allocations)} active</div></div>`;
 }
+// Hosting > Allocations page.
 function pAllocations() {
   const all = D.allocs || [], pools = D.pools || [];
   const list = all.filter((a) => !UI.allocPool || a.pool === UI.allocPool).sort((a, b) => a.public_ip.localeCompare(b.public_ip, undefined, { numeric: true }));
@@ -1425,6 +1504,7 @@ function pAllocations() {
     ? table([{ l: 'Public IP' }, { l: 'Name' }, { l: 'VM' }, { l: 'Forwarding' }, { l: 'State' }, { l: 'Actions', sr: true }], rows)
     : emptyState({ ic: 'hosting', title: 'No allocations', text: 'Allocate a public address to a VM. The proxy forwards it and keeps the rules across restarts.', cta: { label: 'Allocate next free IP', act: 'alloc-add' } }));
 }
+// Wires the allocation page controls.
 function afterAllocations(root) {
   const s = $('#alloc-pool', root);
   if (s) s.addEventListener('change', () => { UI.allocPool = s.value; renderPage(); });
@@ -1434,7 +1514,9 @@ ACTIONS.apply = async (el) => {
   try { await send('POST', '/api/hosting/apply'); toast('Sync requested', 'info'); await new Promise((r) => setTimeout(r, 1500)); await refresh('hstatus', 'allocs'); }
   catch (e) { fail(e); } finally { setBusy(el, false); }
 };
+// Finds an allocation by ID.
 const allocById = (id) => (D.allocs || []).find((a) => a.id === id);
+// One row in the port list of the allocation form.
 function portRowHTML(p = { protocol: 'tcp', port_start: '', port_end: '' }) {
   return `<div class="rowedit ports" data-port-row>
     <div class="field"><label class="sr-only">Protocol</label><select data-p="protocol"><option value="tcp"${p.protocol === 'tcp' ? ' selected' : ''}>tcp</option><option value="udp"${p.protocol === 'udp' ? ' selected' : ''}>udp</option></select></div>
@@ -1443,11 +1525,13 @@ function portRowHTML(p = { protocol: 'tcp', port_start: '', port_end: '' }) {
     <div class="field"><label class="sr-only">VM port</label><input type="number" data-p="vm_port" min="1" max="65535" placeholder="VM port (optional)" title="Translate to this port on the VM (DNAT). Leave empty to keep the same port." value="${p.vm_port ? esc(p.vm_port) : ''}"></div>
     <button type="button" class="icon-btn" data-rm-row aria-label="Remove port">${icon('x')}</button></div>`;
 }
+// Wires the add and remove buttons of a repeatable row list.
 function wireRows(root, listSel, addSel, makeRow) {
   const list = $(listSel, root);
   $(addSel, root).addEventListener('click', () => { list.insertAdjacentHTML('beforeend', makeRow()); const i = list.lastElementChild.querySelector('input,select'); if (i) i.focus(); });
   list.addEventListener('click', (e) => { const b = e.target.closest('[data-rm-row]'); if (b) { b.parentElement.remove(); } });
 }
+// Reads the port rows from the allocation form into the API format.
 function readPorts(root) {
   return $$('[data-port-row]', root).map((r) => {
     const g = (k) => r.querySelector(`[data-p=${k}]`).value;
@@ -1456,6 +1540,7 @@ function readPorts(root) {
     return { protocol: g('protocol'), port_start: start, port_end: end, ...(vm ? { vm_port: Number(vm) } : {}) };
   });
 }
+// Opens the drawer to create or edit an allocation (including the VM's network settings once it has an address).
 async function openAllocDrawer(id) {
   await ensure(['pools']);
   let a = null;
@@ -1548,6 +1633,7 @@ ACTIONS['alloc-del'] = async (el) => {
   try { await send('DELETE', `/api/hosting/allocations/${a.id}`); toast(`Released ${a.public_ip}`, 'ok'); await refresh('allocs', 'pools', 'hstatus', 'dash'); } catch (e) { fail(e); }
 };
 
+// Hosting > Pools page.
 function pPools() {
   const pools = D.pools || [];
   if (!pools.length) return emptyState({ ic: 'hosting', title: 'No pools yet', text: 'A pool is a range of public addresses for one class of hosting, such as standard or ham.', cta: { label: 'New pool', act: 'pool-add' } });
@@ -1560,6 +1646,7 @@ function pPools() {
       actsTd(abtn('pool-edit', p.name, 'Edit') + abtn('pool-del', p.name, 'Delete', 'danger')) + '</tr>';
   }));
 }
+// Opens the drawer to create or edit an address pool.
 function openPoolDrawer(name) {
   const p = name ? (D.pools || []).find((x) => x.name === name) : null;
   if (name && !p) return;
@@ -1594,6 +1681,7 @@ ACTIONS['pool-del'] = async (el) => {
 };
 
 /* ---------------------------------------------------------- port rules */
+// Network > Port rules page.
 function pRules() {
   const rules = D.rules || [];
   if (!rules.length) return emptyState({ ic: 'network', title: 'No port rules', text: 'Port rules open a firewall port, or forward raw TCP/UDP traffic to another address.', cta: { label: 'New rule', act: 'rule-add' } });
@@ -1645,6 +1733,7 @@ ACTIONS['rule-del'] = async (el) => {
 };
 
 /* -------------------------------------------------------- access lists */
+// Network > Access lists page.
 function pAcls() {
   const acls = D.acls || [];
   if (!acls.length) return emptyState({ ic: 'network', title: 'No access lists', text: 'Access lists restrict a site or port rule by source IP, login or client certificate.', cta: { label: 'New access list', act: 'acl-add' } });
@@ -1657,6 +1746,7 @@ ACTIONS['acl-del'] = async (el) => {
   if (!await confirmAsync({ title: 'Delete access list', body: `Delete access list <b>${esc(a.name)}</b>? Any site still selecting it must be updated first.`, confirmLabel: 'Delete list' })) return;
   try { await send('DELETE', `/api/acls/${a.id}`); toast('Access list deleted', 'ok'); await refresh('acls', 'hosts', 'rules'); } catch (e) { fail(e); }
 };
+// One username/password row in the new Login list form.
 const credRowHTML = () => `<div class="rowedit cols3" data-cred-row><div class="field"><label class="sr-only">Username</label><input type="text" data-c="username" placeholder="username" autocomplete="off"></div><div class="field"><label class="sr-only">Password</label><input type="password" data-c="password" placeholder="password" autocomplete="new-password"></div><button type="button" class="icon-btn" data-rm-row aria-label="Remove">${icon('x')}</button></div>`;
 ACTIONS['acl-add'] = () => openDrawer({
   title: 'New access list', submitLabel: 'Create list',
@@ -1683,13 +1773,16 @@ ACTIONS['acl-add'] = () => openDrawer({
   },
 });
 
+// The access list currently open for editing.
 const MANAGE = { id: null, kind: null };
+// Per list kind: how its entries are labelled and edited.
 const ENTRY = {
   ip_allow: { path: 'ip-entries', list: 'ip_entries', main: 'cidr', mainLabel: 'IP or CIDR', ph: '10.0.0.0/24', del: 'entry' },
   ip_block: { path: 'ip-entries', list: 'ip_entries', main: 'cidr', mainLabel: 'IP, CIDR or ASN', ph: 'AS13238 or 203.0.113.0/24', del: 'entry' },
   client_cert: { path: 'client-cert-entries', list: 'client_cert_entries', main: 'subject', mainLabel: 'Subject CN', ph: 'Jeffs MacBook', del: 'entry' },
   login: { path: 'credentials', list: 'credentials', main: 'username', mainLabel: 'Username', ph: 'username', del: 'credential' },
 };
+// Display and edit rows for one list entry.
 function entryRow(e, spec) {
   return `<li data-eid="${esc(e.id)}"><span class="grow"><span class="m mono">${esc(e[spec.main])}</span>${e.description ? `<span class="sub">${esc(e.description)}</span>` : ''}</span><button type="button" class="btn sm" data-em="edit">Edit</button><button type="button" class="btn sm danger" data-em="del">Delete</button></li>`;
 }
@@ -1697,6 +1790,7 @@ function entryEditRow(e, spec) {
   const pw = MANAGE.kind === 'login';
   return `<li data-eid="${esc(e.id)}" class="editing"><div class="rowedit cols3" style="width:100%"><div class="field"><label>${esc(spec.mainLabel)}</label><input type="text" data-e="main" value="${esc(e[spec.main])}" required></div>${pw ? '<div class="field"><label>New password (blank keeps it)</label><input type="password" data-e="password" autocomplete="new-password"></div>' : ''}<div class="field"><label>Description</label><input type="text" data-e="description" value="${esc(e.description || '')}"></div></div><button type="button" class="btn sm primary" data-em="save">Save</button><button type="button" class="btn sm" data-em="cancel">Cancel</button></li>`;
 }
+// Loads and shows the entries of the list being managed, with add, edit and delete controls.
 async function loadManage(root) {
   const spec = ENTRY[MANAGE.kind], box = $('#manage-list', root);
   try {
@@ -1779,7 +1873,9 @@ ACTIONS['acl-manage'] = (el) => {
 };
 
 /* ------------------------------------------------------------ settings */
+// Warning banner with the given text, or nothing.
 function noteBanner(text) { return text ? `<div class="banner warn"><div class="grow">${esc(text)}</div></div>` : ''; }
+// Firewall status card: whether the last apply worked, how many lines are waiting, and a warning if this browser's address would lose access.
 function fwStatusCard() {
   const f = D.fwstate; if (!f) return '';
   const when = f.last_applied_at ? fmtDT(f.last_applied_at) : 'never';
@@ -1788,6 +1884,7 @@ function fwStatusCard() {
   return `<section class="card" style="margin-bottom:var(--s-4)"><h2>Firewall status</h2><p>${state} <span class="muted">Last updated ${esc(when)}.</span></p>${pending}
     ${f.admin_reachable_from_you ? '' : `<div class="banner error" style="margin-top:var(--s-3)"><div class="grow">Your address (${esc(f.your_ip)}) is not allowed through to this admin page by the current rules.</div></div>`}</section>`;
 }
+// Network > Firewall settings page.
 function pFirewall() {
   const s = D.fw, ipsLocked = s.allowed_ips_from_config;
   return `${noteBanner(s.from_config ? "Set in config.toml (admin.expose_admin_port), which takes precedence. Change it under System > Server, or move it here from there." : '')}${noteBanner(ipsLocked ? "The allowed addresses are set in config.toml (admin.allowed_ips), which take precedence. Change them under System > Server, or move them here from there." : '')}
@@ -1797,6 +1894,7 @@ function pFirewall() {
     <div class="fgrid">${ta({ name: 'admin_allowed_ips', label: 'Allowed addresses', value: (s.admin_allowed_ips || []).join('\n'), rows: 5, mono: true, wide: true, help: 'One IP or CIDR per line. Empty allows any address. Loopback is always allowed. Saving a list that excludes your own address is refused so you cannot lock yourself out.' }).replace('<textarea', ipsLocked ? '<textarea disabled' : '<textarea')}</div>
     <div class="form-actions"><button type="submit" class="btn primary"${s.from_config && ipsLocked ? ' disabled' : ''}>Save</button></div></form>`;
 }
+// Network > Mobile passes page.
 function pMobile() {
   const m = D.mobile, acls = D.acls || [], byId = Object.fromEntries(acls.map((a) => [a.id, a]));
   const linked = acls.filter((a) => a.kind === 'ip_allow' && a.mobile_login_acl_id);
@@ -1809,6 +1907,7 @@ function pMobile() {
     <p class="faint" style="font-size:var(--fs-xs);margin-top:var(--s-2)">The app checks in at <span class="mono">https://&lt;any site on this proxy&gt;${esc(m.path)}</span>.</p></section>
   <section class="card"><h2>Phones with a pass now ${m.passes.length ? '<button type="button" class="btn sm ghost" id="mobile-clear">End all</button>' : ''}</h2>${m.passes.length ? `<ul class="list">${m.passes.map((p) => `<li><span class="grow"><span class="m">${esc(p.username)} · ${esc(p.device)}</span><span class="sub mono">${esc(p.ip)} · ${esc(p.login_list_name)} · until ${esc(fmtDT(p.expires_at))}</span></span></li>`).join('')}</ul>` : '<p class="muted">No phone holds a pass.</p>'}</section>`;
 }
+// Wires the mobile passes page.
 function afterMobile(root) {
   const f = $('#mobile-form', root); if (!f) return;
   pageForm(f, async () => {
@@ -1820,6 +1919,7 @@ function afterMobile(root) {
     try { await send('DELETE', '/api/mobile-pass/passes'); toast('All passes ended', 'ok'); await refresh('mobile'); } catch (x) { if (x.message !== 'unauthenticated') toast(x.message, 'error'); }
   });
 }
+// Wires the firewall settings page.
 function afterFirewall(root) {
   const f = $('#fw-form', root); if (!f) return;
   pageForm(f, async () => {
@@ -1832,6 +1932,7 @@ function afterFirewall(root) {
     await send('PUT', '/api/firewall-settings', body); toast('Firewall settings saved', 'ok'); await refresh('fw');
   });
 }
+// System > Default site page.
 function pDefaultSite() {
   const s = D.defsite;
   return `<form id="defsite-form" class="card settings" novalidate><h2>Default site</h2>
@@ -1843,6 +1944,7 @@ function pDefaultSite() {
     </div>
     <div class="form-actions"><button type="submit" class="btn primary">Save</button></div></form>`;
 }
+// Wires the default site page.
 function afterDefaultSite(root) {
   const f = $('#defsite-form', root); if (!f) return;
   const sync = () => { $('#defsite-redirect', root).hidden = f.mode.value !== 'redirect'; $('#defsite-html', root).hidden = f.mode.value !== 'custom_html'; };
@@ -1852,6 +1954,7 @@ function afterDefaultSite(root) {
     toast('Default site saved', 'ok'); await refresh('defsite');
   });
 }
+// System > Auto-SSL (ACME) page.
 function pAcme() {
   const s = D.acme;
   return `${noteBanner(s.from_config ? "Set in config.toml (acme.contact_email), which takes precedence. Change it under System > Server, or move it here from there." : '')}
@@ -1860,6 +1963,7 @@ function pAcme() {
     <div class="fgrid">${fld({ name: 'contact_email', label: 'Contact email', type: 'email', value: s.contact_email || '', placeholder: 'admin@yourdomain.com', wide: true, attrs: s.from_config ? 'disabled' : '' })}</div>
     <div class="form-actions"><button type="submit" class="btn primary"${s.from_config ? ' disabled' : ''}>Save</button></div></form>`;
 }
+// Wires the ACME page.
 function afterAcme(root) {
   const f = $('#acme-form', root); if (!f) return;
   pageForm(f, async () => { await send('PUT', '/api/acme-settings', { contact_email: f.contact_email.value }); toast('ACME settings saved', 'ok'); await refresh('acme', 'dash'); });
@@ -1880,6 +1984,7 @@ function serverInput(f, dis) {
     default: return `<div class="field"><span class="lbl">${esc(f.label)}</span><span class="mono">${esc(v ?? '')}</span><span class="help">${esc(help)}</span></div>`;
   }
 }
+// System > Server page: edits the settings stored in `config.toml`.
 function pServer() {
   const s = D.server, dis = s.can_edit ? '' : 'disabled';
   const groups = [...new Set(s.fields.map((f) => f.group))];
@@ -1897,6 +2002,7 @@ function pServer() {
     <div class="form-actions"><button type="submit" class="btn primary"${dis ? ' disabled' : ''}>Save</button></div>
   </form>`;
 }
+// Reads the current value of one server-settings field from its form control.
 function serverValue(f, el) {
   switch (f.kind) {
     case 'list': return lines(el.value);
@@ -1906,6 +2012,7 @@ function serverValue(f, el) {
     default: return el.value.trim();
   }
 }
+// Wires the server page: collects the changed settings and saves them.
 function afterServer(root) {
   const s = D.server, f = $('#srv-form', root), out = $('#srv-out', root);
   if (!f || !s.can_edit) return;
@@ -1951,6 +2058,7 @@ function afterServer(root) {
     } catch (x) { if (x.message !== 'unauthenticated') toast(x.message, 'error'); } finally { setBusy(b, false); }
   }));
 }
+// System > SIEM page.
 function pSiem() {
   const s = D.siem, st = s.stats || {}, dis = s.from_config ? 'disabled' : '';
   const cats = ['denied', 'admin', 'cert', 'system', 'access'];
@@ -1976,6 +2084,7 @@ function pSiem() {
     <div class="form-actions"><button type="submit" class="btn primary"${dis}>Save</button><button type="button" class="btn" data-act="siem-test"${dis}>Send test event</button></div>
   </form>`;
 }
+// Wires the SIEM page.
 function afterSiem(root) {
   const f = $('#siem-form', root); if (!f) return;
   pageForm(f, async () => {
@@ -2032,6 +2141,7 @@ function pClientCerts() {
     + actsTd(c.revoked ? '' : abtn('tb-cert-revoke', c.serial, 'Revoke', 'danger')) + '</tr>'));
   return issued + orgCard + lockCard + conn + list;
 }
+// Card showing a newly issued client certificate with its .p12 password and download buttons. The private key and password are shown only once.
 function tbIssuedCard(c) {
   const area = (label, val) => `<div class="field wide"><label>${esc(label)}</label><textarea class="mono" rows="5" readonly spellcheck="false">${esc(val)}</textarea></div>`;
   return `<div class="reveal" role="status"><b>Save this certificate now.</b> The private key and .p12 password are shown only once.
@@ -2039,6 +2149,7 @@ function tbIssuedCard(c) {
     <div style="display:flex;gap:var(--s-2);flex-wrap:wrap;margin:var(--s-3) 0"><button type="button" class="btn primary" data-act="tb-dl-p12">Download .p12</button><button type="button" class="btn" data-act="tb-dl-pem">Download certificate (.pem)</button><button type="button" class="btn" data-act="tb-dl-key">Download key (.pem)</button><button type="button" class="btn" data-act="tb-issued-done">Done</button></div>
     <div class="fgrid">${area('Certificate (PEM)', c.cert_pem)}${area('Private key (PEM)', c.key_pem)}</div></div>`;
 }
+// Wires the client certificates page.
 function afterClientCerts(root) {
   const f = $('#tb-form', root); if (!f) return;
   pageForm(f, async () => {
@@ -2081,6 +2192,7 @@ ACTIONS['tb-cert-revoke'] = async (el) => {
   try { await send('POST', `/api/trustbridge/certs/${encodeURIComponent(c.serial)}/revoke`); toast('Certificate revoked', 'ok'); await refresh('tb', 'tbCerts'); } catch (e) { fail(e); }
 };
 ACTIONS['tb-issued-done'] = () => { UI.tbIssued = null; renderPage(); };
+// Downloads text (or base64 data) as a file.
 function tbDownload(text, name, type, b64) {
   let part = text;
   if (b64) { const bin = atob(text); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); part = u; }
@@ -2088,12 +2200,14 @@ function tbDownload(text, name, type, b64) {
   const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+// Base file name for downloads of the last issued client certificate.
 const tbFileBase = () => String((UI.tbIssued && UI.tbIssued.common_name) || 'client').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 60) || 'client';
 ACTIONS['tb-dl-p12'] = () => { if (UI.tbIssued) tbDownload(UI.tbIssued.p12_base64, tbFileBase() + '.p12', 'application/x-pkcs12', true); };
 ACTIONS['tb-dl-pem'] = () => { if (UI.tbIssued) tbDownload(UI.tbIssued.cert_pem, tbFileBase() + '.pem', 'application/x-pem-file', false); };
 ACTIONS['tb-dl-key'] = () => { if (UI.tbIssued) tbDownload(UI.tbIssued.key_pem, tbFileBase() + '-key.pem', 'application/x-pem-file', false); };
 
 /* -------------------------------------------------------------- tokens */
+// System > API tokens page.
 function pTokens() {
   const toks = D.tokens || [];
   const reveal = UI.reveal ? `<div class="reveal" role="status"><b>Copy your new token now.</b> It is shown only once.
@@ -2121,9 +2235,12 @@ ACTIONS['token-del'] = async (el) => {
 };
 
 /* --------------------------------------------------------------- users */
+// Role choices for forms.
 const ROLE_OPTIONS = [['viewer', 'Viewer'], ['operator', 'Operator'], ['admin', 'Admin']];
 const ROLE_HELP = 'Viewer: read only. Operator: also changes sites, certificates, port rules, access lists and hosting. Admin: everything, including users, tokens and system settings.';
+// Role label style.
 const rolePill = (r) => pill(r === 'admin' ? 'info' : r === 'operator' ? 'ok' : '', r);
+// System > Users page.
 function pUsers() {
   const users = D.users || [];
   return table([{ l: 'User' }, { l: 'Role' }, { l: 'Status' }, { l: 'Last sign-in' }, { l: 'Actions', sr: true }], users.map((u) => '<tr>'
@@ -2168,6 +2285,7 @@ $('#pw-btn').addEventListener('click', () => openDrawer({
   },
 }));
 
+// License card for the About page.
 function licenseCard() {
   const l = D.license;
   if (!l) return '';
@@ -2188,10 +2306,12 @@ ACTIONS['license-remove'] = async () => {
   if (!await confirmAsync({ title: 'Remove license', body: 'Forget the recorded license key on this proxy? The key stays valid and can be entered again.', confirmLabel: 'Remove license' })) return;
   try { await send('DELETE', '/api/license'); toast('License removed', 'ok'); await refresh('license'); } catch (e) { fail(e); }
 };
+// Wires the About page.
 function afterAbout(root) {
   const f = $('#license-form', root); if (!f) return;
   pageForm(f, async () => { await send('PUT', '/api/license', { license_key: f.license_key.value.trim() }); toast('Commercial usage authorized', 'ok'); await refresh('license'); });
 }
+// System > About page.
 function pAbout() {
   const d = D.dash;
   return `<div class="card"><h2>RustProxy</h2><dl class="kvs">${kv('Version', UI.version ? 'v' + UI.version : 'unknown')}${kv('Sites', `${d.host_count} (${d.enabled_host_count} enabled)`)}${kv('Port rules', d.port_rule_count)}${kv('Certificates', d.cert_count)}${kv('Bind ranges', d.bind_ranges.join(', ') || 'unrestricted')}</dl>
@@ -2199,28 +2319,36 @@ function pAbout() {
 }
 
 /* ----------------------------------------------------- auth, boot, nav */
+// The page definition (section or page) for the current route.
 function currentDef() { const s = SECTIONS[route.s]; return s.pages ? s.pages.find((x) => x.id === route.p) : s; }
+// Re-renders the page unless the user is typing in a field or a dialog is open, so background refreshes never lose input.
 function safeRender() {
   if ($('#drawer').open || $('#confirm').open) return;
   const a = document.activeElement;
   if (a && $('#page') && $('#page').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
   renderPage();
 }
+// Draws the frame and loads the current page's data, then renders it.
 async function enter() {
   renderChrome();
   const r = route, keys = currentDef().keys;
   await load(keys);
   if (route === r) safeRender();
 }
+// Clears all cached data (on logout).
 function resetState() { for (const k of Object.keys(D)) delete D[k]; for (const k of Object.keys(ERR)) delete ERR[k]; TRIED.clear(); UI.reveal = null; UI.tbIssued = null; }
+// Shows one of the login, setup or app screens.
 function show(id) { for (const x of ['login-screen', 'setup-screen', 'app']) $('#' + x).hidden = x !== id; }
+// Shows the login screen and clears cached data.
 function showLogin() {
   AUTHED = false; resetState();
   if ($('#drawer').open) $('#drawer').close();
   show('login-screen');
   const f = $('#login-form'); f.reset(); $('#login-error').hidden = true;
 }
+// Shows the first-run setup wizard.
 function showSetup() { AUTHED = false; show('setup-screen'); }
+// Starts the app after sign-in: loads the user's role, builds the navigation, loads the current page first, then the rest.
 async function showApp() {
   AUTHED = true;
   try { Object.assign(ME, await jget('/api/me')); } catch (e) { if (e.message === 'unauthenticated') return; ME.role = 'viewer'; }
