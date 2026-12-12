@@ -31,6 +31,7 @@ pub enum DenyDecision {
     PassThrough,
 }
 
+/// True if `path` has no traversal tricks: no `..` segment, no encoded dot/slash/backslash, no raw backslash. Unsafe paths never match the allow-list.
 fn path_is_safe(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     !(path.split('/').any(|seg| seg == "..")
@@ -40,6 +41,7 @@ fn path_is_safe(path: &str) -> bool {
         || path.contains('\\'))
 }
 
+/// Segment-aware prefix test: `/live` matches `/live` and `/live/x` but not `/livestock`. A prefix ending in `/` is a plain starts-with.
 fn prefix_matches(prefix: &str, path: &str) -> bool {
     if prefix.ends_with('/') {
         path.starts_with(prefix)
@@ -48,6 +50,9 @@ fn prefix_matches(prefix: &str, path: &str) -> bool {
     }
 }
 
+/// Decides what to do with a request that an ACL denied, for a host with a deny fallback configured.
+/// 
+/// Allowed paths (the fallback page and `allow_paths`) pass through; GET/HEAD to `/` or the fallback path (or any path when `lock` is set) redirect to the fallback page; everything else is 403.
 pub fn deny_fallback_decision(
     fb: &crate::config::DenyFallback,
     path: &str,
@@ -100,6 +105,7 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Substrings (matched against the decoded, lower-cased URL) that mark a request as an exploit attempt: traversal, script injection, SQL/PHP/JNDI probes.
 const EXPLOIT_URL_PATTERNS: &[&str] = &[
     "../",
     "..\\",
@@ -123,6 +129,7 @@ const EXPLOIT_URL_PATTERNS: &[&str] = &[
     "${jndi:",
 ];
 
+/// Lower-cased User-Agent fragments of well-known scanning tools.
 const EXPLOIT_USER_AGENTS: &[&str] = &[
     "sqlmap",
     "nikto",

@@ -14,9 +14,12 @@ use super::routes::ApiError;
 use crate::db::{self, CommercialLicense};
 use crate::state::AppState;
 
+/// Store used to validate commercial license keys. Can be overridden with the `RUST_PROXY_LICENSE_SERVER` environment variable.
 const DEFAULT_LICENSE_SERVER: &str = "https://store.jpps.us";
+/// Product identifier that license keys must belong to.
 const PRODUCT_SLUG: &str = "rust-proxy";
 
+/// Returns the license server URL: the environment override if set and non-empty, otherwise the default.
 fn license_server() -> String {
     std::env::var("RUST_PROXY_LICENSE_SERVER")
         .ok()
@@ -24,6 +27,7 @@ fn license_server() -> String {
         .unwrap_or_else(|| DEFAULT_LICENSE_SERVER.to_string())
 }
 
+/// JSON shape returned by the license endpoints. Never contains the full key; only a short hint.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct LicenseResponse {
     licensed: bool,
@@ -39,6 +43,7 @@ pub struct LicenseResponse {
 }
 
 impl LicenseResponse {
+    /// The "no license installed" response.
     fn none() -> Self {
         Self {
             licensed: false,
@@ -50,6 +55,7 @@ impl LicenseResponse {
         }
     }
 
+    /// Builds the response from a stored license; the key is shown only as a hint ending in its last six characters.
     fn from_record(lic: CommercialLicense) -> Self {
         let tail: String = lic
             .license_key
@@ -71,6 +77,7 @@ impl LicenseResponse {
     }
 }
 
+/// `GET /api/license`: returns the installed commercial license, if any.
 pub async fn get_license(State(state): State<AppState>) -> Result<Json<LicenseResponse>, ApiError> {
     Ok(Json(
         match db::load_commercial_license(state.db()).await? {
@@ -80,11 +87,13 @@ pub async fn get_license(State(state): State<AppState>) -> Result<Json<LicenseRe
     ))
 }
 
+/// Body of `PUT /api/license`.
 #[derive(Deserialize)]
 pub struct PutLicenseRequest {
     license_key: String,
 }
 
+/// The license store's answer to a validation request.
 #[derive(Deserialize)]
 struct StoreValidation {
     valid: bool,
@@ -143,6 +152,7 @@ async fn validate_with_store(base_url: &str, key: &str) -> Result<CommercialLice
     })
 }
 
+/// `PUT /api/license`: checks the key's format, validates it with the license store, saves it, and returns the result. Fails if the store rejects the key or can't be reached.
 pub async fn put_license(
     State(state): State<AppState>,
     Json(body): Json<PutLicenseRequest>,
@@ -158,6 +168,7 @@ pub async fn put_license(
     Ok(Json(LicenseResponse::from_record(lic)))
 }
 
+/// `DELETE /api/license`: removes the installed commercial license.
 pub async fn delete_license(
     State(state): State<AppState>,
 ) -> Result<Json<LicenseResponse>, ApiError> {

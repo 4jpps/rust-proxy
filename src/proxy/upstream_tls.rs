@@ -47,6 +47,7 @@ pub fn insecure_client_config() -> Arc<ClientConfig> {
         .clone()
 }
 
+/// Certificate verifier that accepts everything (see `insecure_client_config`). Signature checks also pass unconditionally.
 #[derive(Debug)]
 struct NoServerCertVerification;
 

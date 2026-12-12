@@ -39,8 +39,10 @@ pub static UPSTREAM_STALE_RETRIES: AtomicU64 = AtomicU64::new(0);
 const MAX_IDLE_PER_KEY: usize = 16;
 const MAX_IDLE_TOTAL: usize = 256;
 
+/// Default for how long, in seconds, an idle upstream connection is kept for reuse. Kept short so a connection the backend has already closed is unlikely to be picked.
 pub const DEFAULT_UPSTREAM_KEEPALIVE_SECONDS: u64 = 4;
 
+/// Identifies connections that can be shared: same upstream address, same scheme, same certificate-verification setting and same upstream Host value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PoolKey {
     pub addr: SocketAddr,
@@ -49,11 +51,13 @@ pub struct PoolKey {
     pub upstream_host_port: String,
 }
 
+/// A pooled idle connection and when it went idle (for expiry).
 struct Idle {
     sender: SendRequest<Incoming>,
     since: Instant,
 }
 
+/// Pool of idle HTTP/1 upstream connections, keyed by `PoolKey`. A zero idle timeout disables pooling.
 pub struct UpstreamPool {
     idle_timeout: Duration,
     idle: Mutex<HashMap<PoolKey, Vec<Idle>>>,
@@ -69,6 +73,7 @@ impl UpstreamPool {
         }
     }
 
+    /// True if pooling is on (non-zero idle timeout).
     pub fn enabled(&self) -> bool {
         !self.idle_timeout.is_zero()
     }
@@ -135,11 +140,13 @@ impl UpstreamPool {
         });
     }
 
+    /// Number of idle connections currently held, across all keys.
     pub fn idle_count(&self) -> usize {
         self.idle.lock().unwrap().values().map(Vec::len).sum()
     }
 }
 
+/// Bumps one of the pool counters above.
 pub fn count(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::Relaxed);
 }

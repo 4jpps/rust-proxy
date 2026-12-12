@@ -80,6 +80,7 @@ pub async fn validate_environment() -> Result<(), String> {
     Ok(())
 }
 
+/// Background loop: re-applies the nftables ruleset whenever settings change, plus a periodic resync. Errors are logged and retried, never fatal.
 pub async fn run_sync_loop(state: AppState) -> anyhow::Result<()> {
     loop {
         if let Err(err) = sync_once(&state).await {
@@ -93,6 +94,7 @@ pub async fn run_sync_loop(state: AppState) -> anyhow::Result<()> {
     }
 }
 
+/// Builds the ruleset from current state, applies it, refills the dynamic sets, and records success or failure in the firewall status shown in the UI. On failure the previously applied ruleset stays in the status.
 async fn sync_once(state: &AppState) -> anyhow::Result<()> {
     let ruleset = build_ruleset(state).await?;
     // The pass sets are declared by this ruleset, so they are refilled
@@ -237,6 +239,7 @@ async fn apply(ruleset: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Runs `nft` with `args`, feeding `ruleset` on stdin. Returns an error with nft's stderr if it exits non-zero or isn't installed.
 async fn run_nft(args: &[&str], ruleset: &str) -> anyhow::Result<()> {
     let mut child = Command::new("nft")
         .args(args)

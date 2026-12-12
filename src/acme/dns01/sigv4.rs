@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// Minimal AWS Signature Version 4 signer, enough for the Route 53 calls this crate makes.
 pub struct SigV4Signer {
     access_key_id: String,
     secret_access_key: String,
@@ -27,12 +28,14 @@ pub struct SigV4Signer {
     service: String,
 }
 
+/// Headers the caller must attach to a signed request.
 pub struct SignedHeaders {
     pub x_amz_date: String,
     pub authorization: String,
 }
 
 impl SigV4Signer {
+    /// Creates a signer from an access key pair and the region/service used in the credential scope.
     pub fn new(
         access_key_id: String,
         secret_access_key: String,
@@ -93,6 +96,7 @@ impl SigV4Signer {
         }
     }
 
+    /// Derives the SigV4 signing key: chained HMAC-SHA256 over date, region, service and the literal `aws4_request`.
     fn derive_signing_key(&self, date_stamp: &str) -> Vec<u8> {
         let k_date = hmac_sha256(
             format!("AWS4{}", self.secret_access_key).as_bytes(),
@@ -104,12 +108,14 @@ impl SigV4Signer {
     }
 }
 
+/// HMAC-SHA256 of `data` under `key`.
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
 }
 
+/// Lower-case hex encoding.
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

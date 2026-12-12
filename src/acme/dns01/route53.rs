@@ -37,11 +37,16 @@ use super::sigv4::SigV4Signer;
 use super::{Dns01Error, DnsProvider, DnsZone};
 
 const BASE_URL: &str = "https://route53.amazonaws.com";
+/// Route 53 API version path segment.
 const API_VERSION: &str = "2013-04-01";
+/// Route 53 is a global service; SigV4 requests for it are always signed with `us-east-1`.
 const SIGNING_REGION: &str = "us-east-1";
+/// Service name used in the SigV4 credential scope.
 const SIGNING_SERVICE: &str = "route53";
+/// TTL, in seconds, set on the TXT records created for DNS-01 challenges.
 const TXT_TTL: i64 = 300;
 
+/// Route 53 DNS-01 provider; signs requests itself with AWS Signature V4 (no AWS SDK).
 pub struct Route53Dns01 {
     http: reqwest::Client,
     signer: SigV4Signer,

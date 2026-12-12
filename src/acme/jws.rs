@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+/// Errors from key handling, signing and JSON serialization of JWS data.
 #[derive(Debug, Error)]
 pub enum JwsError {
     #[error("key generation failed: {0}")]
@@ -44,6 +45,7 @@ pub struct AccountKey {
 }
 
 impl AccountKey {
+    /// Generates a fresh account key. Returns the key plus its PKCS#8 bytes so the caller can persist it.
     pub fn generate() -> Result<(Self, Vec<u8>), JwsError> {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
@@ -52,6 +54,7 @@ impl AccountKey {
         Ok((key, pkcs8.as_ref().to_vec()))
     }
 
+    /// Loads an account key from PKCS#8 bytes saved earlier.
     pub fn from_pkcs8(pkcs8_bytes: &[u8]) -> Result<Self, JwsError> {
         let rng = SystemRandom::new();
         let key_pair =
@@ -109,6 +112,7 @@ impl AccountKey {
         b64url(digest.as_ref())
     }
 
+    /// Splits the public key into its 32-byte X and Y coordinates (the form JWK needs).
     fn public_point_xy(&self) -> ([u8; 32], [u8; 32]) {
         // Uncompressed SEC1 point: 0x04 || X (32 bytes) || Y (32 bytes).
         let public = self.key_pair.public_key().as_ref();

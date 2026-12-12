@@ -16,29 +16,35 @@ use serde::Deserialize;
 use super::{Dns01Error, DnsProvider, DnsZone, join_api_errors, relative_record_name};
 
 const DEFAULT_BASE_URL: &str = "https://dns.hetzner.com/api/v1";
+/// HTTP header Hetzner DNS uses for its API token.
 const AUTH_HEADER: &str = "Auth-API-Token";
 
+/// Response of the zone list call.
 #[derive(Debug, Deserialize)]
 struct HetznerZoneListResponse {
     zones: Vec<HetznerZone>,
 }
 
+/// A Hetzner DNS zone: ID and name.
 #[derive(Debug, Deserialize)]
 struct HetznerZone {
     id: String,
     name: String,
 }
 
+/// Response of creating a record.
 #[derive(Debug, Deserialize)]
 struct HetznerRecordResponse {
     record: HetznerRecord,
 }
 
+/// The only field used from a created record: its ID, for later deletion.
 #[derive(Debug, Deserialize)]
 struct HetznerRecord {
     id: String,
 }
 
+/// Hetzner DNS-01 provider; authenticates with an API token.
 pub struct HetznerDns01 {
     http: reqwest::Client,
     api_token: String,
@@ -46,6 +52,7 @@ pub struct HetznerDns01 {
 }
 
 impl HetznerDns01 {
+    /// Creates a provider that talks to the real Hetzner DNS API.
     pub fn new(http: reqwest::Client, api_token: String) -> Self {
         Self {
             http,
