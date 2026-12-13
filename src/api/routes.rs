@@ -3541,7 +3541,7 @@ mod tests {
         AppState::new(cfg, pool, vec![], vec![], None, None, None)
     }
 
-    /// The `proxy.jpps.us` self-admin bypass: a request carrying a
+    /// The admin-host self-admin bypass: a request carrying a
     /// verified client-cert subject + matching forward token reaches
     /// `/api/dashboard` with no session cookie or bearer token at all.
     #[tokio::test]

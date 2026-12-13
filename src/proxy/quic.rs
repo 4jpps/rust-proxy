@@ -1,4 +1,4 @@
-//! HTTP/3 (QUIC over UDP) beside each HTTPS listener, when `network.http3` is on (Jeff 2026-11-21).
+//! HTTP/3 (QUIC over UDP) beside each HTTPS listener, when `network.http3` is on (2026-11-21).
 //!
 //! Every request takes the same path as HTTPS: each QUIC connection gets an in-memory HTTP/2 link into
 //! the very service the TCP listener runs (`handle_https_request`), so access lists, logins, rate

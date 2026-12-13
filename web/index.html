@@ -1659,8 +1659,8 @@ function openPoolDrawer(name) {
       ${ta({ name: 'reserved', label: 'Reserved addresses (one per line)', value: p ? (p.reserved || []).join('\n') : '', rows: 3, help: 'Never handed out, for example the network, router and the proxy itself.' })}
     </div></fieldset>
     <fieldset><legend>VM network</legend><div class="fgrid">
-      ${fld({ name: 'vm_cidr', label: 'VM private range (CIDR)', value: p && p.vm_cidr ? p.vm_cidr : '', mono: true, placeholder: '172.16.63.0/24' })}
-      ${fld({ name: 'gateway', label: 'Gateway', value: p && p.gateway ? p.gateway : '', mono: true, placeholder: '172.16.63.1' })}
+      ${fld({ name: 'vm_cidr', label: 'VM private range (CIDR)', value: p && p.vm_cidr ? p.vm_cidr : '', mono: true, placeholder: '192.0.2.0/24' })}
+      ${fld({ name: 'gateway', label: 'Gateway', value: p && p.gateway ? p.gateway : '', mono: true, placeholder: '192.0.2.1' })}
     </div><p class="help">Set both or neither. With them, new allocations get a VM private IP automatically and build details become available.</p></fieldset>`,
     onSubmit: async (form) => {
       const fd = new FormData(form);
@@ -1779,7 +1779,7 @@ const MANAGE = { id: null, kind: null };
 const ENTRY = {
   ip_allow: { path: 'ip-entries', list: 'ip_entries', main: 'cidr', mainLabel: 'IP or CIDR', ph: '10.0.0.0/24', del: 'entry' },
   ip_block: { path: 'ip-entries', list: 'ip_entries', main: 'cidr', mainLabel: 'IP, CIDR or ASN', ph: 'AS13238 or 203.0.113.0/24', del: 'entry' },
-  client_cert: { path: 'client-cert-entries', list: 'client_cert_entries', main: 'subject', mainLabel: 'Subject CN', ph: 'Jeffs MacBook', del: 'entry' },
+  client_cert: { path: 'client-cert-entries', list: 'client_cert_entries', main: 'subject', mainLabel: 'Subject CN', ph: 'Alex MacBook', del: 'entry' },
   login: { path: 'credentials', list: 'credentials', main: 'username', mainLabel: 'Username', ph: 'username', del: 'credential' },
 };
 // Display and edit rows for one list entry.
@@ -2177,7 +2177,7 @@ ACTIONS['tb-cert-add'] = () => {
   if (!(D.tb && D.tb.token_set)) { toast('Save your TrustBridge org token first.', 'warn'); return; }
   openDrawer({
     title: 'Issue client certificate', submitLabel: 'Issue certificate',
-    body: `<div class="fgrid">${fld({ name: 'common_name', label: 'Name', required: true, wide: true, placeholder: 'Jeff Parrish', help: 'Shown to sites as the certificate name (CN). Access lists match on this name.' })}${fld({ name: 'days', label: 'Valid for (days)', type: 'number', value: '365', wide: true, attrs: 'min="1" max="730"', help: 'TrustBridge caps this at 730 days.' })}</div>`,
+    body: `<div class="fgrid">${fld({ name: 'common_name', label: 'Name', required: true, wide: true, placeholder: 'Alex Example', help: 'Shown to sites as the certificate name (CN). Access lists match on this name.' })}${fld({ name: 'days', label: 'Valid for (days)', type: 'number', value: '365', wide: true, attrs: 'min="1" max="730"', help: 'TrustBridge caps this at 730 days.' })}</div>`,
     onSubmit: async (form) => {
       const body = { common_name: form.elements.common_name.value.trim() };
       const d = Number(form.elements.days.value); if (d) body.days = d;

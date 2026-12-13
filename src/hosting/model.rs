@@ -345,7 +345,7 @@ pub fn validate_pool(
         }
         for other in others {
             if let Some(other_net) = other.vm_cidr {
-                // Pools may share one VM network (e.g. one hosting VLAN for several
+                // Pools may share one VM network (e.g. one hosting network for several
                 // classes) as long as it is the same network with the same gateway.
                 let same_network = other_net == vm_net && other.gateway == Some(gw);
                 if nets_overlap(&vm_net, &other_net) && !same_network {

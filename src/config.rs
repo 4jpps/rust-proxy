@@ -469,7 +469,7 @@ pub struct AdminConfig {
     /// the admin UI, since this is itself an authentication bypass for
     /// that UI. Only takes effect on a host that also has
     /// `pass_client_cert_header` enabled and is proxied back to this
-    /// daemon's own admin API (see `proxy.jpps.us`'s config).
+    /// daemon's own admin API (see the admin host's config).
     #[serde(default)]
     pub client_cert_subjects: Vec<String>,
     #[serde(default = "default_db_path")]
@@ -730,8 +730,7 @@ pub struct ProxyHost {
     /// doesn't match `pattern` at all is forwarded unchanged, not
     /// rejected -- e.g. useful for mounting a whole external site's wiki
     /// under a clean URL: pattern `^/((?:jpps|kb9gxk)/[^/]+)/?$`,
-    /// replacement `/$1/-/wikis/Home` (this project's own wiki.jpps.us
-    /// host uses exactly this). Sharp edges worth understanding before
+    /// replacement `/$1/-/wikis/Home` (a real deployment uses exactly this). Sharp edges worth understanding before
     /// writing a pattern, all hit for real in production while building
     /// this:
     ///

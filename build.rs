@@ -1,5 +1,5 @@
 // Build script: exposes the human-readable release version (see display.rs) to the crate as the APP_VERSION env var.
-// YY.MM.DD.hhmm for people (Jeff 2026-11-22); Cargo.toml holds YY.MMDD.hhmm. Set it at each release with
+// YY.MM.DD.hhmm for people (2026-11-22); Cargo.toml holds YY.MMDD.hhmm. Set it at each release with
 // `python3 vendor/jpps-update/tools/version.py now` (copied from jpps/jpps-update).
 include!("vendor/jpps-update/src/display.rs");
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Date versions for releases (Jeff 2026-11-22: YY.MM.DD.hhmm, Chicago time).
+"""Date versions for releases (2026-11-22: YY.MM.DD.hhmm, Chicago time).
 
     tools/version.py now                 26.1122.2130    the Cargo.toml form for this minute
     tools/version.py display 26.1122.2130 26.11.22.2130  what tags, files, installers and the app show
