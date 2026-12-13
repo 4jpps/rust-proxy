@@ -1,7 +1,7 @@
 // Shared with the apps' build scripts (`include!("<vendor>/jpps-update/src/display.rs")` sets APP_VERSION), so
 // this file holds only this one function and uses nothing else.
 
-/// Date versions (Jeff 2026-11-22: YY.MM.DD.hhmm). `Cargo.toml` can only hold three numbers without leading zeros,
+/// Date versions (2026-11-22: YY.MM.DD.hhmm). `Cargo.toml` can only hold three numbers without leading zeros,
 /// so it carries `YY.MMDD.hhmm` (26.1122.2130); everything people see uses `YY.MM.DD.hhmm` (26.11.22.2130). Any other
 /// version (the old 0.x ones) is returned as it is.
 pub fn display_version(cargo: &str) -> String {

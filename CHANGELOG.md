@@ -59,7 +59,7 @@
   client-cert list, a request with no certificate (or one not on the list)
   fell through and was served (fail open). It now gets a 403 and a
   `acl_client_cert_denied` SIEM event. Found on a new static landing page
-  (portal.jpps.us) before it held anything sensitive; no other live site
+  (a client-cert-only portal) before it held anything sensitive; no other live site
   had only a client-cert list. Test:
   `a_client_cert_only_host_refuses_a_request_without_a_certificate`.
   File: `src/proxy/mod.rs`.
@@ -627,7 +627,7 @@ benchmarked -- there is no load harness yet):
 - **Fixed a real production incident: the HTTPS/redirect accept loops
   could busy-spin for hours on a transient `accept()` error, pegging a
   CPU core and flooding the log.** Root-caused from a real 15G,
-  126M-line `proxy.log` on `sites.tech.lan`'s instance: 125.9M of
+  126M-line `proxy.log` on one production instance: 125.9M of
   those lines were `https listener accept failed error=Too many open
   files (os error 24)`, continuously from 00:53 to 09:17 one day — the
   loop retried `accept()` immediately on every failure with no
@@ -647,7 +647,7 @@ benchmarked -- there is no load harness yet):
   change it without touching `db_path` too). `None` (the default,
   unset in config.toml) keeps the original behavior exactly, so an
   existing install with no config edit sees no change. Deployed on
-  `sites.tech.lan`'s instance to relocate logs to a dedicated
+  one production instance to relocate logs to a dedicated
   `/var/log/rust-proxy`, after noticing `/var/lib/rust-proxy` had
   grown to 15G from the incident above.
 
@@ -781,10 +781,10 @@ benchmarked -- there is no load harness yet):
   and each request on that connection still carries its own real
   `:authority`/`Host`. Routing by SNI first sent every request after the
   first to whichever host the connection originally happened to be for.
-  Confirmed as a real production bug: visiting store.jpps.us right after
-  proxy.jpps.us (both under the same `*.jpps.us` wildcard cert, same
-  bind_ip:port) served proxy.jpps.us's admin login page instead of the
-  store. `sni` is still what `proxy::tls::CertResolver` uses to pick the
+  Confirmed as a real production bug: visiting one site right after
+  the admin host (both under the same wildcard cert, same
+  bind_ip:port) served the admin login page instead of the
+  requested site. `sni` is still what `proxy::tls::CertResolver` uses to pick the
   TLS certificate itself; this only changes which *host* a request
   routes to. New regression test reproduces the exact scenario (two
   hosts, one stale connection-level SNI, a `Host` header for the other)

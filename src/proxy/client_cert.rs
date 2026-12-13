@@ -4,7 +4,7 @@
 //!   1. A `ClientCert`-kind ACL (see `config::AclKind`), letting a host
 //!      skip its `Login` gate when a valid TrustBridge-issued client
 //!      cert was presented, falling back to the normal login page
-//!      otherwise (Jeff's own words: "#2 but fallback with user/pass as
+//!      otherwise (the maintainer's words: "#2 but fallback with user/pass as
 //!      is now").
 //!   2. `ProxyHost::pass_client_cert_header`, which forwards a trusted
 //!      `X-Client-Cert-Subject` header to the upstream for apps (store,

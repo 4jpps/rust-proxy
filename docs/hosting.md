@@ -19,7 +19,7 @@ Nothing happens until you create a pool.
 curl -X POST http://127.0.0.1:8084/api/hosting/pools \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"standard","cidr":"204.52.221.224/28","reserved":["204.52.221.225"],
-       "vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1"}'
+       "vm_cidr":"192.0.2.0/24","gateway":"192.0.2.1"}'
 ```
 
 `reserved` lists public addresses that must never be handed out (the
@@ -32,8 +32,8 @@ none:
 [[hosting.pools]]
 name     = "standard"
 cidr     = "204.52.221.224/28"
-vm_cidr  = "172.16.63.0/24"
-gateway  = "172.16.63.1"
+vm_cidr  = "192.0.2.0/24"
+gateway  = "192.0.2.1"
 ```
 
 ## Allocate an address
@@ -65,7 +65,7 @@ of its public IPv4 address, so `.226` becomes `<prefix>::226`.
 curl -X POST http://127.0.0.1:8084/api/hosting/pools \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"standard","cidr":"192.0.2.224/28","cidr6":"2001:db8:1:248::/64",
-       "vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1"}'
+       "vm_cidr":"192.0.2.0/24","gateway":"192.0.2.1"}'
 ```
 
 To add a prefix to an existing pool, edit it on the Hosting page, or

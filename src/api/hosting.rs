@@ -277,7 +277,7 @@ pub struct Provision {
     private_ip: Ipv4Addr,
     gateway: Option<Ipv4Addr>,
     netmask: Ipv4Addr,
-    /// `private_ip/prefix`, e.g. `172.16.63.10/24`.
+    /// `private_ip/prefix`, e.g. `192.0.2.10/24`.
     cidr: String,
     /// Suggested hostname (the allocation name, lowercased and sanitised).
     hostname: String,

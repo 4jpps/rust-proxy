@@ -417,7 +417,7 @@ fn build_https_server_config_no_client_auth(state: AppState) -> rustls::ServerCo
 ///   at all (the upstream app decides what to do with the header);
 /// - the matched host has a `ClientCert`-kind ACL selected, unless it
 ///   *also* has an `IpAllow` ACL that this connection's peer IP
-///   already satisfies -- Jeff's own spec: "should only be [requested]
+///   already satisfies -- the maintainer's spec: "should only be [requested]
 ///   on a login page, unless it's IP locked and I'm not on one of the
 ///   authorized IPs." A peer already let in by IP doesn't need to be
 ///   asked for a cert too.
@@ -749,9 +749,9 @@ async fn route_https_request_inner(
     // that connection still carries its own real target host. Routing
     // by `sni` first sent every request after the first to whichever
     // host the connection originally happened to be for -- confirmed as
-    // a real production bug: visiting store.jpps.us after proxy.jpps.us
-    // (both under the *.jpps.us wildcard cert, same bind_ip:port) served
-    // proxy.jpps.us's admin login page instead. `sni` is still what
+    // a real production bug: visiting site-a.example.com after admin.example.com
+    // (both under one *.example.com wildcard cert, same bind_ip:port) served
+    // admin.example.com's admin login page instead. `sni` is still what
     // `proxy::tls::CertResolver` uses to pick the TLS certificate itself
     // (that part's connection-scoped by nature); this is purely about
     // which *host* a given request routes to. `sni` remains the
@@ -1739,7 +1739,7 @@ mod tests {
         }
     }
 
-    /// This is the exact pattern/replacement wiki.jpps.us uses in
+    /// This is a real-world pattern/replacement used in
     /// production, landing a bare `jpps/<project>` path directly on that
     /// project's wiki "Home" page slug in one hop. Two real production
     /// bugs shaped this exact pattern, both worth understanding:
@@ -2333,10 +2333,10 @@ mod tests {
     /// coalescing (RFC 7540 §9.1.1, or any other keep-alive reuse) can
     /// carry a request for a *different* domain than the one the TLS
     /// connection's SNI named, whenever one cert (a wildcard/SAN cert)
-    /// covers both -- confirmed live: visiting store.jpps.us right
-    /// after proxy.jpps.us (both under the same *.jpps.us cert, same
-    /// bind_ip:port) served proxy.jpps.us's admin login page instead of
-    /// the store. Each request still carries its own real `Host`
+    /// covers both -- confirmed live: visiting site-a.example.com right
+    /// after admin.example.com (both under the same *.example.com cert, same
+    /// bind_ip:port) served admin.example.com's admin login page instead of
+    /// site-a. Each request still carries its own real `Host`
     /// header naming which domain it's actually for; routing must key
     /// off that, not the connection-level SNI captured once at
     /// handshake time.
@@ -2621,7 +2621,7 @@ mod tests {
     }
 
     /// A host with a `ClientCert`-kind ACL selected, plus (matching
-    /// Jeff's own spec: "#2 but fallback with user/pass as is now") a
+    /// the maintainer's spec: "#2 but fallback with user/pass as is now") a
     /// `Login`-kind ACL as the fallback for a connection that didn't
     /// present a cert.
     async fn client_cert_host_with_login_fallback(
@@ -2686,7 +2686,7 @@ mod tests {
     }
 
     /// A host with a `ClientCert`-kind ACL *and* an `IpAllow`-kind ACL
-    /// both selected -- for exercising Jeff's "unless it's IP locked
+    /// both selected -- for exercising the maintainer's "unless it's IP locked
     /// and I'm not on one of the authorized IPs" exception in
     /// `should_request_client_cert`.
     async fn client_cert_host_with_ip_allow(
@@ -2787,7 +2787,7 @@ mod tests {
     const TEST_BIND_IP: &str = "10.0.0.2";
     const TEST_BIND_PORT: u16 = 443;
 
-    /// Jeff's own ask, unit-tested directly against the decision
+    /// the maintainer's ask, unit-tested directly against the decision
     /// function rather than through a real TLS handshake -- there's no
     /// way to construct a client cert that actually chains to
     /// TrustBridge's real embedded root in a test (its private key is
@@ -2950,7 +2950,7 @@ mod tests {
     }
 
     /// Same host, but the ClientCert ACL now has one subject entry --
-    /// Jeff's follow-up ask ("I need the ability to specify which certs
+    /// The maintainer's follow-up ask ("I need the ability to specify which certs
     /// to accept"). A cert whose subject matches the entry still
     /// bypasses the login gate.
     #[tokio::test]
@@ -3075,7 +3075,7 @@ mod tests {
     #[tokio::test]
     async fn a_client_cert_only_host_refuses_a_request_without_a_certificate() {
         // A host whose only ACL is a client-cert list (no IP allow, no login) must fail closed:
-        // before 0.8.2 it served the page to anyone (found on portal.jpps.us, 2026-11-10).
+        // before 0.8.2 it served the page to anyone (found on a static landing page, 2026-11-10).
         let state = test_state_with_cert("example.com").await;
         let mut host = client_cert_host_with_login_fallback(state.db(), "example.com").await;
         host.acl_ids.truncate(1);

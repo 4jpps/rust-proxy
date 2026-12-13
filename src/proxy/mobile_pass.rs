@@ -184,7 +184,7 @@ impl PassStore {
 struct SignIn {
     username: String,
     password: String,
-    /// A name for the phone ("Jeff's Pixel"), so its pass can be told apart and ended.
+    /// A name for the phone ("Alex's Pixel"), so its pass can be told apart and ended.
     #[serde(default)]
     device: String,
 }

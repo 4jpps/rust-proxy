@@ -3,7 +3,7 @@
 //! Every proxied request opens its own upstream connection, and a plain `TcpStream::connect` has no
 //! timeout: when a SYN goes unanswered the kernel keeps retransmitting it from the same source port
 //! for about two minutes before failing, and the client's request hangs all that time. In production
-//! (proxy on VLAN 62, backends on other VLANs behind the router) a few connections an hour were
+//! (proxy and backends on different networks behind a router) a few connections an hour were
 //! blackholed like that, which looked like random "the site is hanging" reports. A connection that
 //! doesn't complete within `ATTEMPT_TIMEOUT` is abandoned and retried on a new socket, so a new
 //! source port, which gets through in practice. A refused connection is a definite answer and is

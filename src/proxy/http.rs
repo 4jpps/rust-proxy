@@ -349,7 +349,7 @@ pub async fn forward_http(
     // carries the wrong semantics. Confirmed as a real bug via a real
     // upstream (Proxmox's pveproxy) that rejected the resulting
     // absolute-form POST outright with its own 400 ("invalid proxy
-    // uri") -- nginx (another real upstream, gitlab.jpps.us) tolerates
+    // uri") -- nginx (another real upstream, a GitLab host) tolerates
     // an absolute-form request line silently, which is exactly why
     // this went unnoticed until a POST to a stricter upstream hit it.
     if req.uri().authority().is_some()
@@ -1755,7 +1755,7 @@ mod tests {
 
     /// Real production bug this guards against: forwarding a genuine
     /// HTTP/2 client request (absolute-form `req.uri()`, e.g.
-    /// `https://pve.jpps.us/api2/json/access/ticket` -- see the
+    /// `https://pve.example.com/api2/json/access/ticket` -- see the
     /// `_synthesizes_a_host_header_..._h2_..._` test above for why h2
     /// requests carry an absolute URI at all) straight through to the
     /// upstream's HTTP/1.1 connection produced an absolute-form request
@@ -1767,7 +1767,7 @@ mod tests {
     /// (a real origin server correctly refusing to guess what an
     /// absolute-form POST addressed to it as if it were a proxy should
     /// mean) -- while GET requests to the same path and nginx-backed
-    /// upstreams (gitlab.jpps.us) both silently tolerated it, which is
+    /// upstreams (a GitLab host) both silently tolerated it, which is
     /// exactly why this went unnoticed until a POST hit a stricter
     /// upstream. This test inspects the literal bytes written to the
     /// upstream socket (not `Request::uri()` as re-parsed by a hyper
