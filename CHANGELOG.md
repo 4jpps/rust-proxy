@@ -1,5 +1,10 @@
 # Changelog
 
+## [26.12.12.1810] - 2026-12-12
+
+- Code comments added across the codebase and the web UI, so the code is easier to follow. No behaviour change.
+- Comments, docs and UI examples no longer name a particular network; examples use documentation addresses (192.0.2.x) and example.com.
+
 ## [26.11.23.1837] - 2026-11-23
 
 - Versions are now the release's date and time (YY.MM.DD.hhmm), shown in the web UI, /api/version, health and metrics. Packages use the Cargo form (26.1123.1837), which sorts above 0.9.2, so apt upgrades as usual.
