@@ -51,7 +51,7 @@ fn prefix_matches(prefix: &str, path: &str) -> bool {
 }
 
 /// Decides what to do with a request that an ACL denied, for a host with a deny fallback configured.
-/// 
+///
 /// Allowed paths (the fallback page and `allow_paths`) pass through; GET/HEAD to `/` or the fallback path (or any path when `lock` is set) redirect to the fallback page; everything else is 403.
 pub fn deny_fallback_decision(
     fb: &crate::config::DenyFallback,

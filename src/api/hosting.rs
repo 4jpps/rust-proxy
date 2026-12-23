@@ -117,6 +117,8 @@ pub struct PoolRequest {
     gateway: Option<Ipv4Addr>,
     #[serde(default)]
     cidr6: Option<ipnet::Ipv6Net>,
+    #[serde(default)]
+    routed6: Option<ipnet::Ipv6Net>,
 }
 
 /// `GET /api/hosting/pools`: lists pools with usage counts.
@@ -154,6 +156,7 @@ pub async fn create_pool(
         vm_cidr: req.vm_cidr,
         gateway: req.gateway,
         cidr6: req.cidr6,
+        routed6: req.routed6,
     };
     model::validate_pool(&pool, &pools, &state.network().dedicated_ips)?;
     pools.push(pool.clone());
@@ -187,6 +190,7 @@ pub async fn update_pool(
         vm_cidr: req.vm_cidr,
         gateway: req.gateway,
         cidr6: req.cidr6,
+        routed6: req.routed6,
     };
     let others: Vec<HostingPool> = pools
         .iter()
@@ -288,6 +292,10 @@ pub struct Provision {
     /// IPv6 default gateway: the proxy, `::1` in the pool's `cidr6`.
     #[serde(skip_serializing_if = "Option::is_none")]
     gateway6: Option<std::net::Ipv6Addr>,
+    /// The `/64` routed to the VM (via its `ip6`), when the pool has a
+    /// `routed6` and this address gets a block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    routed6: Option<ipnet::Ipv6Net>,
     /// Proxmox `ipconfig0` value for cloud-init (includes `ip6=`/`gw6=` when
     /// the pool has a `cidr6`).
     ipconfig0: String,
@@ -309,7 +317,11 @@ fn hostname_hint(name: &str) -> String {
 }
 
 /// Builds the provisioning settings for an allocation. `None` until it has a VM address inside a pool that defines `vm_cidr`.
-fn provision_for(a: &Allocation, pool: Option<&HostingPool>) -> Option<Provision> {
+fn provision_for(
+    a: &Allocation,
+    pool: Option<&HostingPool>,
+    pools: &[HostingPool],
+) -> Option<Provision> {
     let pool = pool?;
     let (vm_ip, net) = (a.vm_ip?, pool.vm_cidr?);
     let cidr = format!("{vm_ip}/{}", net.prefix_len());
@@ -335,6 +347,7 @@ fn provision_for(a: &Allocation, pool: Option<&HostingPool>) -> Option<Provision
         hostname: hostname_hint(&a.name),
         ip6,
         gateway6,
+        routed6: model::routed_block6(pool, pools, a),
         ipconfig0,
     })
 }
@@ -347,7 +360,7 @@ fn allocation_view(a: &Allocation, pools: &[HostingPool]) -> AllocationView {
         state: a.state(),
         gateway: pool.and_then(|p| p.gateway),
         vm_cidr: pool.and_then(|p| p.vm_cidr),
-        provision: provision_for(a, pool),
+        provision: provision_for(a, pool, pools),
     }
 }
 
@@ -407,6 +420,9 @@ pub struct AllocationRequest {
     assign_vm_ip: bool,
     #[serde(default)]
     vm_id: Option<u32>,
+    /// The VM NIC's MAC; needed to open a routed IPv6 /64.
+    #[serde(default)]
+    vm_mac: Option<String>,
     #[serde(default = "default_forward")]
     forward: ForwardMode,
     #[serde(default)]
@@ -431,6 +447,8 @@ pub struct AllocationPatch {
     vm_ip: Option<Option<Ipv4Addr>>,
     #[serde(default, deserialize_with = "double_option")]
     vm_id: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "double_option")]
+    vm_mac: Option<Option<String>>,
     #[serde(default)]
     forward: Option<ForwardMode>,
     #[serde(default)]
@@ -512,6 +530,7 @@ pub async fn create_allocation(
         notes: req.notes,
         vm_ip,
         vm_id: req.vm_id,
+        vm_mac: mac_field(req.vm_mac)?,
         forward: req.forward,
         ports: to_specs(req.ports),
         enabled: req.enabled,
@@ -532,6 +551,16 @@ pub async fn create_allocation(
     let view = allocation_view(&allocation, &pools);
     commit(&state, pools, allocations).await?;
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// Normalises an optional `vm_mac` from a request: blank means unset.
+fn mac_field(v: Option<String>) -> Result<Option<String>, ApiError> {
+    match v.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(s) => model::parse_mac(s).map(Some).ok_or_else(|| {
+            ApiError::BadRequest("vm_mac must be a MAC address like bc:24:11:00:00:01".into())
+        }),
+    }
 }
 
 /// Checks that every ACL referenced by the allocation's ports exists.
@@ -570,6 +599,9 @@ pub async fn patch_allocation(
     }
     if let Some(v) = patch.vm_id {
         updated.vm_id = v;
+    }
+    if let Some(v) = patch.vm_mac {
+        updated.vm_mac = mac_field(v)?;
     }
     if let Some(v) = patch.forward {
         updated.forward = v;
@@ -692,7 +724,10 @@ pub async fn check(
         .find(|a| a.id == id)
         .cloned()
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(crate::hosting::check_allocation(&allocation).await))
+    let pools = state.hosting_pools();
+    Ok(Json(
+        crate::hosting::check_allocation(&allocation, &pools).await,
+    ))
 }
 
 /// Forces a re-sync now instead of waiting for the next change or the
@@ -719,7 +754,7 @@ mod tests {
     async fn test_state(dedicated: Vec<std::net::IpAddr>) -> AppState {
         let cfg = Config {
             network: NetworkConfig {
-                bind_ranges: vec!["204.52.221.224/27".parse().unwrap()],
+                bind_ranges: vec!["203.0.113.224/27".parse().unwrap()],
                 dedicated_ips: dedicated,
                 dhcp_interfaces: vec![],
                 hosting_v6_internal_nets: vec![],
@@ -823,7 +858,7 @@ mod tests {
         )
     }
 
-    const STANDARD: &str = r#"{"name":"standard","cidr":"204.52.221.224/28","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1","reserved":["204.52.221.225"]}"#;
+    const STANDARD: &str = r#"{"name":"standard","cidr":"203.0.113.224/28","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1","reserved":["203.0.113.225"]}"#;
 
     async fn setup(dedicated: Vec<std::net::IpAddr>) -> (AppState, Router, String) {
         let state = test_state(dedicated).await;
@@ -878,7 +913,7 @@ mod tests {
             &cookie,
             "POST",
             "/api/hosting/pools",
-            r#"{"name":"x","cidr":"204.52.221.232/29"}"#,
+            r#"{"name":"x","cidr":"203.0.113.232/29"}"#,
         )
         .await;
         assert_eq!(s, StatusCode::CONFLICT, "overlapping cidr");
@@ -896,7 +931,7 @@ mod tests {
             &cookie,
             "POST",
             "/api/hosting/pools",
-            r#"{"cidr":"44.30.51.224/28"}"#,
+            r#"{"cidr":"198.51.100.224/28"}"#,
         )
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "name required");
@@ -905,7 +940,7 @@ mod tests {
             &cookie,
             "POST",
             "/api/hosting/pools",
-            r#"{"name":"x","cidr":"44.30.51.224/28","bogus":1}"#,
+            r#"{"name":"x","cidr":"198.51.100.224/28","bogus":1}"#,
         )
         .await;
         assert!(s.is_client_error(), "unknown fields are rejected");
@@ -931,7 +966,7 @@ mod tests {
 
     #[tokio::test]
     async fn pool_may_not_cover_a_dedicated_ip_via_the_api() {
-        let (_, router, cookie) = setup(vec!["204.52.221.230".parse().unwrap()]).await;
+        let (_, router, cookie) = setup(vec!["203.0.113.230".parse().unwrap()]).await;
         let (s, body) = call(&router, &cookie, "POST", "/api/hosting/pools", STANDARD).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
     }
@@ -944,7 +979,7 @@ mod tests {
         let (s, a) = call(&router, &cookie, "POST", "/api/hosting/allocations", req).await;
         assert_eq!(s, StatusCode::CREATED, "{a}");
         assert_eq!(
-            a["public_ip"], "204.52.221.226",
+            a["public_ip"], "203.0.113.226",
             "225 is reserved, 224 is the network"
         );
         assert_eq!(a["state"], "active");
@@ -960,7 +995,7 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{b}");
-        assert_eq!(b["public_ip"], "204.52.221.227");
+        assert_eq!(b["public_ip"], "203.0.113.227");
         assert_eq!(b["state"], "reserved");
         assert!(
             b["provision"].is_null(),
@@ -984,13 +1019,13 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            post(r#"{"pool":"standard","name":"a","public_ip":"204.52.221.250"}"#)
+            post(r#"{"pool":"standard","name":"a","public_ip":"203.0.113.250"}"#)
                 .await
                 .0,
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            post(r#"{"pool":"standard","name":"a","public_ip":"204.52.221.239"}"#)
+            post(r#"{"pool":"standard","name":"a","public_ip":"203.0.113.239"}"#)
                 .await
                 .0,
             StatusCode::BAD_REQUEST
@@ -1030,9 +1065,9 @@ mod tests {
                 .is_client_error()
         );
 
-        assert_eq!(post(r#"{"pool":"standard","name":"a","public_ip":"204.52.221.230","vm_ip":"172.16.63.10"}"#).await.0, StatusCode::CREATED);
+        assert_eq!(post(r#"{"pool":"standard","name":"a","public_ip":"203.0.113.230","vm_ip":"172.16.63.10"}"#).await.0, StatusCode::CREATED);
         assert_eq!(
-            post(r#"{"pool":"standard","name":"b","public_ip":"204.52.221.230"}"#)
+            post(r#"{"pool":"standard","name":"b","public_ip":"203.0.113.230"}"#)
                 .await
                 .0,
             StatusCode::CONFLICT
@@ -1053,7 +1088,7 @@ mod tests {
             &cookie,
             "POST",
             "/api/hosting/pools",
-            r#"{"name":"tiny","cidr":"204.52.221.236/30"}"#,
+            r#"{"name":"tiny","cidr":"203.0.113.236/30"}"#,
         )
         .await;
         for i in 0..2 {
@@ -1084,7 +1119,7 @@ mod tests {
         let mut rules = (*state.port_rules()).clone();
         rules.push(crate::config::PortRule {
             id: Uuid::new_v4(),
-            bind_ip_v4: Some("204.52.221.226".parse().unwrap()),
+            bind_ip_v4: Some("203.0.113.226".parse().unwrap()),
             bind_ip_v6: None,
             port_start: 22,
             port_end: 22,
@@ -1101,7 +1136,7 @@ mod tests {
             &cookie,
             "POST",
             "/api/hosting/allocations",
-            r#"{"pool":"standard","name":"a","public_ip":"204.52.221.226"}"#,
+            r#"{"pool":"standard","name":"a","public_ip":"203.0.113.226"}"#,
         )
         .await;
         assert_eq!(s, StatusCode::CONFLICT);
@@ -1165,7 +1200,7 @@ mod tests {
             &cookie,
             "PATCH",
             &uri,
-            r#"{"public_ip":"204.52.221.230"}"#,
+            r#"{"public_ip":"203.0.113.230"}"#,
         )
         .await;
         assert!(s.is_client_error(), "public_ip is immutable");
@@ -1232,7 +1267,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            b["public_ip"], "204.52.221.226",
+            b["public_ip"], "203.0.113.226",
             "released address is reused"
         );
         let (s, list) = call(
@@ -1264,7 +1299,7 @@ mod tests {
             &cookie,
             "POST",
             "/api/hosting/allocations",
-            r#"{"pool":"standard","name":"a","public_ip":"204.52.221.236","vm_ip":"172.16.63.10"}"#,
+            r#"{"pool":"standard","name":"a","public_ip":"203.0.113.236","vm_ip":"172.16.63.10"}"#,
         )
         .await;
         // Shrinking so .236 falls outside the pool.
@@ -1273,12 +1308,12 @@ mod tests {
             &cookie,
             "PUT",
             "/api/hosting/pools/standard",
-            r#"{"cidr":"204.52.221.224/29","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1"}"#,
+            r#"{"cidr":"203.0.113.224/29","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1"}"#,
         )
         .await;
         assert_eq!(s, StatusCode::CONFLICT, "{b}");
         // Reserving an address that is in use.
-        let (s, _) = call(&router, &cookie, "PUT", "/api/hosting/pools/standard", r#"{"cidr":"204.52.221.224/28","reserved":["204.52.221.236"],"vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1"}"#).await;
+        let (s, _) = call(&router, &cookie, "PUT", "/api/hosting/pools/standard", r#"{"cidr":"203.0.113.224/28","reserved":["203.0.113.236"],"vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1"}"#).await;
         assert_eq!(s, StatusCode::CONFLICT);
         // Moving the VM network away from the VM.
         let (s, _) = call(
@@ -1286,12 +1321,12 @@ mod tests {
             &cookie,
             "PUT",
             "/api/hosting/pools/standard",
-            r#"{"cidr":"204.52.221.224/28","vm_cidr":"172.16.64.0/24","gateway":"172.16.64.1"}"#,
+            r#"{"cidr":"203.0.113.224/28","vm_cidr":"172.16.64.0/24","gateway":"172.16.64.1"}"#,
         )
         .await;
         assert_eq!(s, StatusCode::CONFLICT);
         // A harmless edit works; renames do not.
-        let (s, b) = call(&router, &cookie, "PUT", "/api/hosting/pools/standard", r#"{"cidr":"204.52.221.224/28","description":"std","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1"}"#).await;
+        let (s, b) = call(&router, &cookie, "PUT", "/api/hosting/pools/standard", r#"{"cidr":"203.0.113.224/28","description":"std","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1"}"#).await;
         assert_eq!(s, StatusCode::OK, "{b}");
         assert_eq!(b["description"], "std");
         let (s, _) = call(
@@ -1299,7 +1334,7 @@ mod tests {
             &cookie,
             "PUT",
             "/api/hosting/pools/standard",
-            r#"{"name":"other","cidr":"204.52.221.224/28"}"#,
+            r#"{"name":"other","cidr":"203.0.113.224/28"}"#,
         )
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
@@ -1308,7 +1343,7 @@ mod tests {
             &cookie,
             "PUT",
             "/api/hosting/pools/missing",
-            r#"{"cidr":"204.52.221.224/28"}"#,
+            r#"{"cidr":"203.0.113.224/28"}"#,
         )
         .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
@@ -1351,7 +1386,7 @@ mod tests {
     #[tokio::test]
     async fn provision_includes_ipv6_when_the_pool_has_a_cidr6() {
         let (_, router, cookie) = setup(vec![]).await;
-        let pool = r#"{"name":"standard","cidr":"204.52.221.224/28","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1","reserved":["204.52.221.225"],"cidr6":"2001:db8:1:241::/64"}"#;
+        let pool = r#"{"name":"standard","cidr":"203.0.113.224/28","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1","reserved":["203.0.113.225"],"cidr6":"2001:db8:1:241::/64"}"#;
         let (s, _) = call(&router, &cookie, "POST", "/api/hosting/pools", pool).await;
         assert_eq!(s, StatusCode::CREATED);
         let (s, a) = call(
@@ -1370,6 +1405,83 @@ mod tests {
             p["ipconfig0"],
             "ip=172.16.63.226/24,gw=172.16.63.1,ip6=2001:db8:1:241::226/64,gw6=2001:db8:1:241::1"
         );
+    }
+
+    #[tokio::test]
+    async fn pool_routed6_round_trips_and_gives_each_allocation_a_block() {
+        let (_, router, cookie) = setup(vec![]).await;
+        let bad = r#"{"name":"standard","cidr":"203.0.113.224/28","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1","cidr6":"2001:db8:1:241::/64","routed6":"2001:db8:1::/56"}"#;
+        let (s, _) = call(&router, &cookie, "POST", "/api/hosting/pools", bad).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "routed6 must be a /48-/52");
+        let pool = r#"{"name":"standard","cidr":"203.0.113.224/28","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1","reserved":["203.0.113.225"],"cidr6":"2001:db8:1:241::/64","routed6":"2001:db8:1::/52"}"#;
+        let (s, p) = call(&router, &cookie, "POST", "/api/hosting/pools", pool).await;
+        assert_eq!(s, StatusCode::CREATED, "{p}");
+        let (_, list) = call(&router, &cookie, "GET", "/api/hosting/pools", "").await;
+        assert_eq!(
+            list.to_string()
+                .matches("\"routed6\":\"2001:db8:1::/52\"")
+                .count(),
+            1,
+            "{list}"
+        );
+        let (s, a) = call(
+            &router,
+            &cookie,
+            "POST",
+            "/api/hosting/allocations",
+            r#"{"class":"standard","name":"routed box"}"#,
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{a}");
+        assert_eq!(a["provision"]["routed6"], "2001:db8:1:226::/64");
+        assert!(a["vm_mac"].is_null(), "{a}");
+        let id = a["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/hosting/allocations/{id}");
+        let (s, bad) = call(&router, &cookie, "PATCH", &uri, r#"{"vm_mac":"not-a-mac"}"#).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+        let (s, bad) = call(
+            &router,
+            &cookie,
+            "PATCH",
+            &uri,
+            r#"{"vm_mac":"01:00:5e:00:00:01"}"#,
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "multicast: {bad}");
+        let (s, a) = call(
+            &router,
+            &cookie,
+            "PATCH",
+            &uri,
+            r#"{"vm_mac":"BC-24-11-00-02-26"}"#,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{a}");
+        assert_eq!(a["vm_mac"], "bc:24:11:00:02:26");
+        let (s, dup) = call(
+            &router,
+            &cookie,
+            "POST",
+            "/api/hosting/allocations",
+            r#"{"class":"standard","name":"twin","vm_mac":"bc:24:11:00:02:26"}"#,
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "MACs are unique: {dup}");
+        let (s, a) = call(&router, &cookie, "PATCH", &uri, r#"{"vm_mac":null}"#).await;
+        assert_eq!(s, StatusCode::OK, "{a}");
+        assert!(a["vm_mac"].is_null(), "{a}");
+        // Clearing routed6 on update drops the block.
+        let cleared = r#"{"cidr":"203.0.113.224/28","vm_cidr":"172.16.63.0/24","gateway":"172.16.63.1","reserved":["203.0.113.225"],"cidr6":"2001:db8:1:241::/64"}"#;
+        let (s, p) = call(
+            &router,
+            &cookie,
+            "PUT",
+            "/api/hosting/pools/standard",
+            cleared,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{p}");
+        assert!(p.to_string().contains("\"routed6\":null"), "{p}");
     }
 
     #[tokio::test]
@@ -1392,7 +1504,7 @@ mod tests {
             "private last octet matches the public address"
         );
         let p = &a["provision"];
-        assert_eq!(p["public_ip"], "204.52.221.226");
+        assert_eq!(p["public_ip"], "203.0.113.226");
         assert_eq!(p["private_ip"], "172.16.63.226");
         assert_eq!(p["gateway"], "172.16.63.1");
         assert_eq!(p["netmask"], "255.255.255.0");
@@ -1446,7 +1558,7 @@ mod tests {
             &cookie,
             "POST",
             "/api/hosting/pools",
-            r#"{"name":"ham","cidr":"44.30.51.224/28"}"#,
+            r#"{"name":"ham","cidr":"198.51.100.224/28"}"#,
         )
         .await;
         let (s, a) = call(
@@ -1471,7 +1583,7 @@ mod tests {
             &cookie,
             "POST",
             "/api/hosting/pools",
-            r#"{"name":"ham","cidr":"44.30.51.224/28"}"#,
+            r#"{"name":"ham","cidr":"198.51.100.224/28"}"#,
         )
         .await;
         call(
@@ -1494,7 +1606,7 @@ mod tests {
         let pools = st["pools"].as_array().unwrap();
         assert_eq!(pools.len(), 2);
         let std = pools.iter().find(|p| p["name"] == "standard").unwrap();
-        assert_eq!(std["cidr"], "204.52.221.224/28");
+        assert_eq!(std["cidr"], "203.0.113.224/28");
         assert_eq!(
             (
                 std["usable"].as_u64(),

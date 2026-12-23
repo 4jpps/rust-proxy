@@ -1,5 +1,59 @@
 # Changelog
 
+## [26.12.23.1015] - 2026-12-23
+
+- **Hosting: neighbour-pin failures fail closed per routed /64.** Sync now
+  pins VM neighbour entries first, and a block whose pin is not confirmed
+  this sync (already correct in the neighbour table, or `ip -6 neigh
+  replace` succeeded) is not routed to its VM: a new one is not opened, an
+  installed one becomes a blackhole before the ruleset is reloaded. If the
+  neighbour table cannot be read, every pin is attempted and only
+  successes count. Other blocks are unaffected; the failure is reported in
+  the hosting status.
+
+## [26.12.23.1000] - 2026-12-23
+
+- **Hosting: safe teardown order for routed /64s.** A sync now closes
+  blocks (route to blackhole, or deleted) before it loads the IPv6 ruleset,
+  and opens them (blackhole to a route via the VM) only after, so a block
+  never routes to a VM while the rules no longer filter it. A next-hop
+  change goes through a blackhole first. Neighbour pins/unpins that fail
+  are reported in the hosting status without stopping the route steps.
+- **Hosting: `vm_mac` also binds the VM's own addresses.** With a `vm_mac`
+  set, the VM's on-link IPv6 address (and its routed /64, if any) is a
+  valid source only in frames from that MAC, in pools with or without
+  `routed6`; its private IPv4 address likewise (`ip saddr <vm_ip> ether
+  saddr != <mac> drop` in the hosting forward chain). Without `vm_mac`
+  nothing changes.
+
+## [26.12.23.0900] - 2026-12-23
+
+- **Hosting: a routed IPv6 /64 per VM.** A pool can now have a `routed6`
+  base (a /48 to /52) next to its on-link `cidr6`. Each pool address's /64
+  is numbered by its last octet (base 2001:db8:1::/52, address .228 ->
+  2001:db8:1:228::/64). An active allocation's block is routed via its VM's
+  `cidr6` address (`ip -6 route ... proto 77`); every other block of the
+  pool is blackholed, so it never loops back out the default route. Stale
+  `proto 77` routes (either kind) are removed; no other route is touched.
+  The base itself never appears in a firewall rule: only the cidr6s and the
+  allocated /64s do.
+- **A block opens only with the allocation's new `vm_mac`** (operator-set,
+  unicast, unique). Then the VM's inbound port policy covers its block, the
+  block is a valid source only in frames from that MAC, and the VM's
+  on-link address is pinned to it (`ip -6 neigh replace ... nud permanent`;
+  stale permanent entries inside a pool cidr6 are removed). Without
+  `vm_mac` the block is routed but closed. A block that would overlap any
+  pool's `cidr6` is not used. Shown in the pool/allocation API and UI,
+  build details (`provision.routed6`) and the allocation check
+  (`routed6_route`).
+- IPv6 nft sets are now aggregated, so overlapping members (for example
+  operator internal ranges containing a pool prefix) can no longer make nft
+  reject the table.
+- DB: new nullable columns `hosting_pools.routed6` and
+  `hosting_allocations.vm_mac` (additive ALTER TABLE).
+- Web UI: the pool editor now shows and keeps `cidr6` (saving a pool from the
+  UI used to clear it).
+
 ## [26.12.12.1810] - 2026-12-12
 
 - Code comments added across the codebase and the web UI, so the code is easier to follow. No behaviour change.

@@ -62,6 +62,12 @@ pub struct HostingPool {
     /// `<prefix>::26` -- the same number customers already know. No NAT.
     #[serde(default)]
     pub cidr6: Option<Ipv6Net>,
+    /// Optional larger IPv6 prefix (a /56 to /63) carved into one routed /64
+    /// per pool address: the allocation at IPv4 index `i` (its public address
+    /// minus the pool's network address) gets the `i`-th /64, routed via its
+    /// on-link `cidr6` address (see [`routed_block6`]). Needs `cidr6`.
+    #[serde(default)]
+    pub routed6: Option<Ipv6Net>,
 }
 
 /// An allocation's IPv6 address: its pool's `cidr6` plus the last octet of
@@ -77,6 +83,67 @@ pub fn vm_ip6(pool: &HostingPool, a: &Allocation) -> Option<Ipv6Addr> {
     // 0x255 needs 10 host bits; validate_pool allows /64-/112, but never hand
     // out an address that would land outside the prefix.
     net.contains(&ip).then_some(ip)
+}
+
+/// An allocation's routed IPv6 /64: the pool's `routed6` base with the
+/// last octet of the public IPv4 address added to its 4th group as decimal
+/// digits (the same convention as [`vm_ip6`]), e.g. `routed6` 2001:db8:1::/52
+/// and 204.0.2.228 -> 2001:db8:1:228::/64; 2001:db8:1:4000::/52 and
+/// .228 -> 2001:db8:1:4228::/64. `None` when the pool has no `routed6` or no
+/// `cidr6` (the block is routed via the VM's `cidr6` address), when the
+/// address is outside the pool, or when the block would overlap any pool's
+/// `cidr6` in `all_pools` (e.g. octet 241 next to an on-link `...:241::/64`).
+pub fn routed_block6(
+    pool: &HostingPool,
+    all_pools: &[HostingPool],
+    a: &Allocation,
+) -> Option<Ipv6Net> {
+    routed_block6_for(pool, all_pools, a.public_ip)
+}
+
+/// As [`routed_block6`], for any address of the pool, allocated or not.
+pub fn routed_block6_for(
+    pool: &HostingPool,
+    all_pools: &[HostingPool],
+    public_ip: Ipv4Addr,
+) -> Option<Ipv6Net> {
+    let routed = pool.routed6?;
+    pool.cidr6?;
+    if !pool.cidr.contains(&public_ip) {
+        return None;
+    }
+    let octet = public_ip.octets()[3];
+    let group = u128::from_str_radix(&octet.to_string(), 16).ok()?;
+    let block = Ipv6Net::new(
+        Ipv6Addr::from(u128::from(routed.network()) | (group << 64)),
+        64,
+    )
+    .ok()?;
+    if !routed.contains(&block.network()) {
+        return None;
+    }
+    let clashes = all_pools
+        .iter()
+        .chain(std::iter::once(pool))
+        .filter_map(|p| p.cidr6)
+        .any(|c6| nets6_overlap(&c6, &block));
+    (!clashes).then_some(block)
+}
+
+/// Normalises a MAC address (`:` or `-` separated, any case) to lower-case
+/// `xx:xx:xx:xx:xx:xx`; `None` if it is not one.
+pub fn parse_mac(s: &str) -> Option<String> {
+    let parts: Vec<&str> = s.trim().split([':', '-']).collect();
+    let ok = parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()));
+    ok.then(|| parts.join(":").to_ascii_lowercase())
+}
+
+/// True if the two IPv6 networks share any addresses.
+fn nets6_overlap(a: &Ipv6Net, b: &Ipv6Net) -> bool {
+    a.contains(&b.network()) || b.contains(&a.network())
 }
 
 /// How an allocation's public address is forwarded.
@@ -124,6 +191,13 @@ pub struct Allocation {
     pub vm_ip: Option<Ipv4Addr>,
     /// Proxmox VMID, informational.
     pub vm_id: Option<u32>,
+    /// The VM NIC's MAC address (lower-case `xx:xx:xx:xx:xx:xx`), set by the
+    /// operator. A routed `/64` is opened only when this is set: it is the
+    /// only frame source allowed to send from the block, and the VM's
+    /// on-link address is pinned to it as a permanent neighbour entry, so
+    /// neither can be taken over by another VM on the shared network.
+    #[serde(default)]
+    pub vm_mac: Option<String>,
     pub forward: ForwardMode,
     #[serde(default)]
     pub ports: Vec<PortSpec>,
@@ -320,6 +394,36 @@ pub fn validate_pool(
             }
         }
     }
+    if let Some(r6) = candidate.routed6 {
+        // The last IPv4 octet's decimal digits go in the 4th group as hex
+        // (up to 0x255, 10 bits): a /52 keeps 12 bits of that group free.
+        if candidate.cidr6.is_none() {
+            return invalid(
+                "pool routed6 needs a cidr6 (blocks are routed via the VM's cidr6 address)",
+            );
+        }
+        if !(48..=52).contains(&r6.prefix_len()) {
+            return invalid("pool routed6 must be between a /48 and a /52");
+        }
+        if r6 != r6.trunc() {
+            return invalid(format!(
+                "pool routed6 has host bits set (did you mean {}?)",
+                r6.trunc()
+            ));
+        }
+        // Blocks are numbered by the last octet only, so two pools sharing a
+        // base would hand out the same /64s.
+        for other in others {
+            if let Some(o6) = other.routed6
+                && nets6_overlap(&r6, &o6)
+            {
+                return conflict(format!(
+                    "pool routed6 overlaps pool '{}' routed6 ({o6})",
+                    other.name
+                ));
+            }
+        }
+    }
     for ip in &candidate.reserved {
         if !net.contains(ip) {
             return invalid(format!("reserved address {ip} is outside the pool"));
@@ -469,6 +573,24 @@ pub fn validate_allocation(a: &Allocation, ctx: &AllocationContext<'_>) -> Check
     if ctx.others.iter().any(|o| o.public_ip == a.public_ip) {
         return conflict(format!("{} is already allocated", a.public_ip));
     }
+    if let Some(mac) = &a.vm_mac {
+        if parse_mac(mac).as_deref() != Some(mac.as_str()) {
+            return invalid("vm_mac must be a MAC address like bc:24:11:00:00:01");
+        }
+        let first = u8::from_str_radix(&mac[..2], 16).unwrap_or(1);
+        if first & 1 == 1 || mac == "00:00:00:00:00:00" {
+            return invalid("vm_mac must be a unicast address (not multicast or all zero)");
+        }
+        if ctx
+            .others
+            .iter()
+            .any(|o| o.vm_mac.as_deref() == Some(mac.as_str()))
+        {
+            return conflict(format!(
+                "vm_mac {mac} is already used by another allocation"
+            ));
+        }
+    }
     if let Some(vm_ip) = a.vm_ip {
         if !is_internal(vm_ip) {
             return invalid("vm_ip must be a private (RFC 1918) or CGNAT (100.64.0.0/10) address");
@@ -520,6 +642,7 @@ mod tests {
             vm_cidr: None,
             gateway: None,
             cidr6: None,
+            routed6: None,
         }
     }
 
@@ -533,6 +656,7 @@ mod tests {
             notes: String::new(),
             vm_ip: vm_ip.map(|s| s.parse().unwrap()),
             vm_id: None,
+            vm_mac: None,
             forward: ForwardMode::All,
             ports: vec![],
             enabled: true,
@@ -542,7 +666,7 @@ mod tests {
 
     #[test]
     fn next_free_vm_ip_skips_gateway_network_and_used() {
-        let mut p = pool("standard", "204.52.221.224/28");
+        let mut p = pool("standard", "203.0.113.224/28");
         p.vm_cidr = Some("172.16.63.0/29".parse().unwrap());
         p.gateway = Some("172.16.63.1".parse().unwrap());
         let pools = vec![p.clone()];
@@ -550,7 +674,7 @@ mod tests {
             next_free_vm_ip(&p, &pools, &[], None),
             Some("172.16.63.2".parse().unwrap())
         );
-        let used = vec![alloc("standard", "204.52.221.226", Some("172.16.63.2"))];
+        let used = vec![alloc("standard", "203.0.113.226", Some("172.16.63.2"))];
         assert_eq!(
             next_free_vm_ip(&p, &pools, &used, None),
             Some("172.16.63.3".parse().unwrap())
@@ -559,7 +683,7 @@ mod tests {
             .map(|i| {
                 alloc(
                     "standard",
-                    &format!("204.52.221.{}", 224 + i),
+                    &format!("203.0.113.{}", 224 + i),
                     Some(&format!("172.16.63.{i}")),
                 )
             })
@@ -575,21 +699,21 @@ mod tests {
 
     #[test]
     fn next_free_vm_ip_prefers_matching_last_octet() {
-        let mut p = pool("standard", "204.52.221.224/28");
+        let mut p = pool("standard", "203.0.113.224/28");
         p.vm_cidr = Some("100.64.241.224/28".parse().unwrap());
         p.gateway = Some("100.64.241.225".parse().unwrap());
         let pools = vec![p.clone()];
-        let public: Ipv4Addr = "204.52.221.230".parse().unwrap();
+        let public: Ipv4Addr = "203.0.113.230".parse().unwrap();
         assert_eq!(
             next_free_vm_ip(&p, &pools, &[], Some(public)),
             Some("100.64.241.230".parse().unwrap())
         );
-        let used = vec![alloc("standard", "204.52.221.231", Some("100.64.241.230"))];
+        let used = vec![alloc("standard", "203.0.113.231", Some("100.64.241.230"))];
         assert_eq!(
             next_free_vm_ip(&p, &pools, &used, Some(public)),
             Some("100.64.241.226".parse().unwrap())
         );
-        let gw: Ipv4Addr = "204.52.221.225".parse().unwrap();
+        let gw: Ipv4Addr = "203.0.113.225".parse().unwrap();
         assert_eq!(
             next_free_vm_ip(&p, &pools, &[], Some(gw)),
             Some("100.64.241.226".parse().unwrap())
@@ -623,8 +747,8 @@ mod tests {
     #[test]
     fn pool_must_be_public_aligned_and_small() {
         let none: Vec<HostingPool> = vec![];
-        assert!(validate_pool(&pool("standard", "204.52.221.224/28"), &none, &[]).is_ok());
-        assert!(validate_pool(&pool("ham", "44.30.51.224/28"), &none, &[]).is_ok());
+        assert!(validate_pool(&pool("standard", "203.0.113.224/28"), &none, &[]).is_ok());
+        assert!(validate_pool(&pool("ham", "198.51.100.224/28"), &none, &[]).is_ok());
         for bad in [
             "10.0.0.0/28",
             "192.168.1.0/28",
@@ -638,27 +762,27 @@ mod tests {
             );
         }
         assert!(validate_pool(&pool("p", "204.52.0.0/16"), &none, &[]).is_err());
-        assert!(validate_pool(&pool("p", "204.52.221.225/28"), &none, &[]).is_err());
+        assert!(validate_pool(&pool("p", "203.0.113.225/28"), &none, &[]).is_err());
     }
 
     #[test]
     fn pools_may_not_overlap() {
-        let existing = vec![pool("standard", "204.52.221.224/28")];
-        let err = validate_pool(&pool("other", "204.52.221.232/29"), &existing, &[]).unwrap_err();
+        let existing = vec![pool("standard", "203.0.113.224/28")];
+        let err = validate_pool(&pool("other", "203.0.113.232/29"), &existing, &[]).unwrap_err();
         assert!(matches!(err, HostingError::Conflict(_)));
-        assert!(validate_pool(&pool("other", "204.52.221.240/28"), &existing, &[]).is_ok());
+        assert!(validate_pool(&pool("other", "203.0.113.240/28"), &existing, &[]).is_ok());
     }
 
     #[test]
     fn pool_may_not_cover_a_dedicated_ip() {
-        let dedicated: Vec<IpAddr> = vec!["204.52.221.250".parse().unwrap()];
-        assert!(validate_pool(&pool("p", "204.52.221.240/28"), &[], &dedicated).is_err());
-        assert!(validate_pool(&pool("p", "204.52.221.224/28"), &[], &dedicated).is_ok());
+        let dedicated: Vec<IpAddr> = vec!["203.0.113.250".parse().unwrap()];
+        assert!(validate_pool(&pool("p", "203.0.113.240/28"), &[], &dedicated).is_err());
+        assert!(validate_pool(&pool("p", "203.0.113.224/28"), &[], &dedicated).is_ok());
     }
 
     #[test]
     fn vm_network_and_gateway_are_validated_together() {
-        let mut p = pool("standard", "204.52.221.224/28");
+        let mut p = pool("standard", "203.0.113.224/28");
         p.vm_cidr = Some("172.16.63.0/24".parse().unwrap());
         assert!(
             validate_pool(&p, &[], &[]).is_err(),
@@ -695,10 +819,10 @@ mod tests {
             "just above 100.64/10 is public"
         );
         p.gateway = Some("172.16.63.1".parse().unwrap());
-        let mut q = pool("ham", "44.30.51.224/28");
+        let mut q = pool("ham", "198.51.100.224/28");
         q.vm_cidr = Some("172.16.63.0/25".parse().unwrap());
         q.gateway = Some("172.16.63.1".parse().unwrap());
-        let mut first = pool("standard", "204.52.221.224/28");
+        let mut first = pool("standard", "203.0.113.224/28");
         first.vm_cidr = Some("172.16.63.0/24".parse().unwrap());
         first.gateway = Some("172.16.63.1".parse().unwrap());
         assert!(matches!(
@@ -706,7 +830,7 @@ mod tests {
             HostingError::Conflict(_)
         ));
 
-        let mut shared = pool("ham", "44.30.51.224/28");
+        let mut shared = pool("ham", "198.51.100.224/28");
         shared.vm_cidr = first.vm_cidr;
         shared.gateway = first.gateway;
         assert!(
@@ -725,59 +849,59 @@ mod tests {
 
     #[test]
     fn usable_addresses_skip_network_broadcast_and_reserved() {
-        let mut p = pool("standard", "204.52.221.224/28");
-        p.reserved = vec!["204.52.221.225".parse().unwrap()];
+        let mut p = pool("standard", "203.0.113.224/28");
+        p.reserved = vec!["203.0.113.225".parse().unwrap()];
         let usable = usable_addresses(&p);
         assert_eq!(usable.len(), 13);
-        assert_eq!(usable[0], "204.52.221.226".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(usable[0], "203.0.113.226".parse::<Ipv4Addr>().unwrap());
         assert_eq!(
             *usable.last().unwrap(),
-            "204.52.221.238".parse::<Ipv4Addr>().unwrap()
+            "203.0.113.238".parse::<Ipv4Addr>().unwrap()
         );
-        assert!(!is_usable(&p, "204.52.221.224".parse().unwrap()));
-        assert!(!is_usable(&p, "204.52.221.239".parse().unwrap()));
-        assert!(!is_usable(&p, "204.52.221.225".parse().unwrap()));
+        assert!(!is_usable(&p, "203.0.113.224".parse().unwrap()));
+        assert!(!is_usable(&p, "203.0.113.239".parse().unwrap()));
+        assert!(!is_usable(&p, "203.0.113.225".parse().unwrap()));
     }
 
     #[test]
     fn next_free_ip_picks_the_lowest_unallocated_and_runs_out() {
-        let p = pool("tiny", "204.52.221.224/30");
+        let p = pool("tiny", "203.0.113.224/30");
         assert_eq!(
             next_free_ip(&p, &[]),
-            Some("204.52.221.225".parse().unwrap())
+            Some("203.0.113.225".parse().unwrap())
         );
-        let taken = vec![alloc("tiny", "204.52.221.225", None)];
+        let taken = vec![alloc("tiny", "203.0.113.225", None)];
         assert_eq!(
             next_free_ip(&p, &taken),
-            Some("204.52.221.226".parse().unwrap())
+            Some("203.0.113.226".parse().unwrap())
         );
         let full = vec![
-            alloc("tiny", "204.52.221.225", None),
-            alloc("tiny", "204.52.221.226", None),
+            alloc("tiny", "203.0.113.225", None),
+            alloc("tiny", "203.0.113.226", None),
         ];
         assert_eq!(next_free_ip(&p, &full), None);
     }
 
     #[test]
     fn allocation_public_ip_rules() {
-        let p = pool("standard", "204.52.221.224/28");
-        assert!(check(&alloc("standard", "204.52.221.226", None), &p, &[]).is_ok());
-        assert!(check(&alloc("standard", "204.52.221.224", None), &p, &[]).is_err());
-        assert!(check(&alloc("standard", "204.52.221.239", None), &p, &[]).is_err());
-        assert!(check(&alloc("standard", "204.52.221.250", None), &p, &[]).is_err());
-        let existing = vec![alloc("standard", "204.52.221.226", None)];
+        let p = pool("standard", "203.0.113.224/28");
+        assert!(check(&alloc("standard", "203.0.113.226", None), &p, &[]).is_ok());
+        assert!(check(&alloc("standard", "203.0.113.224", None), &p, &[]).is_err());
+        assert!(check(&alloc("standard", "203.0.113.239", None), &p, &[]).is_err());
+        assert!(check(&alloc("standard", "203.0.113.250", None), &p, &[]).is_err());
+        let existing = vec![alloc("standard", "203.0.113.226", None)];
         assert!(matches!(
-            check(&alloc("standard", "204.52.221.226", None), &p, &existing).unwrap_err(),
+            check(&alloc("standard", "203.0.113.226", None), &p, &existing).unwrap_err(),
             HostingError::Conflict(_)
         ));
     }
 
     #[test]
     fn allocation_refuses_dedicated_and_bound_addresses() {
-        let p = pool("standard", "204.52.221.224/28");
+        let p = pool("standard", "203.0.113.224/28");
         let pools = vec![p.clone()];
-        let dedicated: Vec<IpAddr> = vec!["204.52.221.226".parse().unwrap()];
-        let a = alloc("standard", "204.52.221.226", None);
+        let dedicated: Vec<IpAddr> = vec!["203.0.113.226".parse().unwrap()];
+        let a = alloc("standard", "203.0.113.226", None);
         let bound = HashSet::new();
         let err = validate_allocation(
             &a,
@@ -791,7 +915,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, HostingError::Invalid(_)));
-        let bound: HashSet<Ipv4Addr> = ["204.52.221.226".parse().unwrap()].into_iter().collect();
+        let bound: HashSet<Ipv4Addr> = ["203.0.113.226".parse().unwrap()].into_iter().collect();
         let err = validate_allocation(
             &a,
             &AllocationContext {
@@ -808,12 +932,12 @@ mod tests {
 
     #[test]
     fn vm_ip_rules() {
-        let mut p = pool("standard", "204.52.221.224/28");
+        let mut p = pool("standard", "203.0.113.224/28");
         p.vm_cidr = Some("172.16.63.0/24".parse().unwrap());
         p.gateway = Some("172.16.63.1".parse().unwrap());
         assert!(
             check(
-                &alloc("standard", "204.52.221.226", Some("172.16.63.10")),
+                &alloc("standard", "203.0.113.226", Some("172.16.63.10")),
                 &p,
                 &[]
             )
@@ -825,17 +949,17 @@ mod tests {
             "172.16.63.1",
             "172.16.63.0",
             "172.16.63.255",
-            "204.52.221.230",
+            "203.0.113.230",
         ] {
             assert!(
-                check(&alloc("standard", "204.52.221.226", Some(bad)), &p, &[]).is_err(),
+                check(&alloc("standard", "203.0.113.226", Some(bad)), &p, &[]).is_err(),
                 "vm_ip {bad} should be rejected"
             );
         }
-        let existing = vec![alloc("standard", "204.52.221.227", Some("172.16.63.10"))];
+        let existing = vec![alloc("standard", "203.0.113.227", Some("172.16.63.10"))];
         assert!(matches!(
             check(
-                &alloc("standard", "204.52.221.226", Some("172.16.63.10")),
+                &alloc("standard", "203.0.113.226", Some("172.16.63.10")),
                 &p,
                 &existing
             )
@@ -885,8 +1009,8 @@ mod tests {
 
     #[test]
     fn text_fields_reject_control_characters_and_blank_names() {
-        let p = pool("standard", "204.52.221.224/28");
-        let mut a = alloc("standard", "204.52.221.226", None);
+        let p = pool("standard", "203.0.113.224/28");
+        let mut a = alloc("standard", "203.0.113.226", None);
         a.name = "  ".into();
         assert!(check(&a, &p, &[]).is_err());
         a.name = "web\u{0}01".into();
@@ -898,7 +1022,7 @@ mod tests {
 
     #[test]
     fn allocation_state_reflects_vm_and_enabled() {
-        let mut a = alloc("standard", "204.52.221.226", None);
+        let mut a = alloc("standard", "203.0.113.226", None);
         assert_eq!(a.state(), "reserved");
         assert!(!a.is_active());
         a.vm_ip = Some("172.16.63.10".parse().unwrap());
@@ -926,5 +1050,135 @@ mod tests {
         let mut other = pool("ham", "198.51.100.240/28");
         other.cidr6 = Some("2001:db8:1:241::/80".parse().unwrap());
         assert!(validate_pool(&p, &[other], &[]).is_err());
+    }
+
+    #[test]
+    fn routed_block6_puts_the_octet_in_the_fourth_group() {
+        let mut std_pool = pool("standard", "203.0.113.224/28");
+        std_pool.cidr6 = Some("2001:db8:1:241::/64".parse().unwrap());
+        std_pool.routed6 = Some("2001:db8:1::/52".parse().unwrap());
+        let mut ham = pool("ham", "198.51.100.224/28");
+        ham.cidr6 = Some("2001:db8:1:244::/64".parse().unwrap());
+        ham.routed6 = Some("2001:db8:1:4000::/52".parse().unwrap());
+        let all = vec![std_pool.clone(), ham.clone()];
+        let block = |p: &HostingPool, ip: &str| {
+            routed_block6(p, &all, &alloc(&p.name, ip, None)).map(|n| n.to_string())
+        };
+        assert_eq!(
+            block(&std_pool, "203.0.113.228").as_deref(),
+            Some("2001:db8:1:228::/64")
+        );
+        assert_eq!(
+            block(&std_pool, "203.0.113.226").as_deref(),
+            Some("2001:db8:1:226::/64")
+        );
+        assert_eq!(
+            block(&std_pool, "203.0.113.239").as_deref(),
+            Some("2001:db8:1:239::/64")
+        );
+        assert_eq!(
+            block(&std_pool, "203.0.113.224").as_deref(),
+            Some("2001:db8:1:224::/64")
+        );
+        assert_eq!(
+            block(&ham, "198.51.100.228").as_deref(),
+            Some("2001:db8:1:4228::/64")
+        );
+        assert_eq!(block(&std_pool, "203.0.113.240"), None, "outside the pool");
+        // Octet 241 would be the standard pool's on-link cidr6: no block.
+        let mut wide = std_pool.clone();
+        wide.cidr = "203.0.113.0/24".parse().unwrap();
+        assert_eq!(block(&wide, "203.0.113.241"), None);
+        assert_eq!(block(&wide, "203.0.113.244"), None, "another pool's cidr6");
+        assert_eq!(
+            block(&wide, "203.0.113.255").as_deref(),
+            Some("2001:db8:1:255::/64")
+        );
+        assert_eq!(
+            block(&wide, "203.0.113.0").as_deref(),
+            Some("2001:db8:1::/64")
+        );
+        let mut no_routed = std_pool.clone();
+        no_routed.routed6 = None;
+        assert!(block(&no_routed, "203.0.113.228").is_none());
+        let mut no_cidr6 = std_pool.clone();
+        no_cidr6.cidr6 = None;
+        assert!(block(&no_cidr6, "203.0.113.228").is_none());
+    }
+
+    #[test]
+    fn routed6_is_validated() {
+        let mut p = pool("standard", "203.0.113.224/28");
+        p.cidr6 = Some("2001:db8:1:241::/64".parse().unwrap());
+        for (r, ok) in [
+            ("2001:db8:1::/52", true),
+            ("2001:db8:1::/48", true),
+            ("2001:db8:1:4000::/52", true),
+            ("2001:db8:1::/53", false),
+            ("2001:db8:1::/56", false),
+            ("2001:db8::/47", false),
+            ("2001:db8:1:4100::/52", false), // host bits
+        ] {
+            p.routed6 = Some(r.parse().unwrap());
+            assert_eq!(validate_pool(&p, &[], &[]).is_ok(), ok, "{r}");
+        }
+        // Needs a cidr6.
+        let mut bare = pool("bare", "203.0.113.224/28");
+        bare.routed6 = Some("2001:db8:1::/52".parse().unwrap());
+        assert!(validate_pool(&bare, &[], &[]).is_err());
+        // Two pools may not share (or nest) a routed6 base.
+        p.routed6 = Some("2001:db8:1::/52".parse().unwrap());
+        let mut ham = pool("ham", "198.51.100.224/28");
+        ham.cidr6 = Some("2001:db8:1:244::/64".parse().unwrap());
+        ham.routed6 = Some("2001:db8:1::/48".parse().unwrap());
+        assert!(matches!(
+            validate_pool(&p, std::slice::from_ref(&ham), &[]),
+            Err(HostingError::Conflict(_))
+        ));
+        ham.routed6 = Some("2001:db8:1:4000::/52".parse().unwrap());
+        assert!(validate_pool(&p, std::slice::from_ref(&ham), &[]).is_ok());
+    }
+
+    #[test]
+    fn vm_mac_is_normalised_unicast_and_unique() {
+        assert_eq!(
+            parse_mac("BC-24-11-00-02-28").as_deref(),
+            Some("bc:24:11:00:02:28")
+        );
+        assert!(parse_mac("bc:24:11:00:02").is_none() && parse_mac("zz:24:11:00:02:28").is_none());
+        let p = pool("standard", "203.0.113.224/28");
+        let mut a = alloc("standard", "203.0.113.228", None);
+        let mut other = alloc("standard", "203.0.113.227", None);
+        let ctx = |a: &Allocation, others: &[Allocation]| -> Check {
+            validate_allocation(
+                a,
+                &AllocationContext {
+                    pool: &p,
+                    all_pools: std::slice::from_ref(&p),
+                    others,
+                    dedicated: &[],
+                    bound_ips: &HashSet::new(),
+                },
+            )
+        };
+        for (mac, ok) in [
+            ("bc:24:11:00:02:28", true),
+            ("BC:24:11:00:02:28", false), // not normalised
+            ("01:00:5e:00:00:01", false), // multicast
+            ("ff:ff:ff:ff:ff:ff", false),
+            ("00:00:00:00:00:00", false),
+            ("bc:24:11:00:02", false),
+        ] {
+            a.vm_mac = Some(mac.into());
+            assert_eq!(ctx(&a, &[]).is_ok(), ok, "{mac}");
+        }
+        a.vm_mac = Some("bc:24:11:00:02:28".into());
+        other.vm_mac = Some("bc:24:11:00:02:28".into());
+        assert!(matches!(
+            ctx(&a, std::slice::from_ref(&other)),
+            Err(HostingError::Conflict(_))
+        ));
+        other.vm_mac = Some("bc:24:11:00:02:27".into());
+        assert!(ctx(&a, std::slice::from_ref(&other)).is_ok());
     }
 }

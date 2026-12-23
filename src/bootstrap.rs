@@ -205,13 +205,14 @@ mod tests {
             vm_cidr: None,
             gateway: None,
             cidr6: None,
+            routed6: None,
         };
         assert!(seed_hosting_pools(&cfg).is_empty(), "no [hosting] section");
         cfg.hosting = Some(crate::config::HostingSeedConfig {
             pools: vec![
-                pool("standard", "204.52.221.224/28"),
-                pool("ham", "44.30.51.224/28"),
-                pool("overlap", "204.52.221.232/29"),
+                pool("standard", "203.0.113.224/28"),
+                pool("ham", "198.51.100.224/28"),
+                pool("overlap", "203.0.113.232/29"),
                 pool("private", "10.9.0.0/28"),
                 pool("standard", "198.51.100.0/28"),
             ],

@@ -18,7 +18,7 @@ Nothing happens until you create a pool.
 ```sh
 curl -X POST http://127.0.0.1:8084/api/hosting/pools \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"standard","cidr":"204.52.221.224/28","reserved":["204.52.221.225"],
+  -d '{"name":"standard","cidr":"203.0.113.224/28","reserved":["203.0.113.225"],
        "vm_cidr":"192.0.2.0/24","gateway":"192.0.2.1"}'
 ```
 
@@ -31,7 +31,7 @@ none:
 ```toml
 [[hosting.pools]]
 name     = "standard"
-cidr     = "204.52.221.224/28"
+cidr     = "203.0.113.224/28"
 vm_cidr  = "192.0.2.0/24"
 gateway  = "192.0.2.1"
 ```
