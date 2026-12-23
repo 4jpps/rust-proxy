@@ -15,6 +15,19 @@
 //! 4. remove `/32`s of addresses no longer allocated -- only ever inside a
 //!    pool, never the proxy's own or `dedicated_ips` addresses.
 //!
+//! For pools with a `cidr6` it also loads the `ip6 rust_proxy_hosting6`
+//! table. For pools with a `routed6` every pool address's /64 gets a
+//! `proto 77` route: `via <vm cidr6 address> dev <vm interface>` for an
+//! active allocation, `blackhole` otherwise; `proto 77` routes no longer
+//! wanted are deleted (routes with any other protocol are never touched).
+//! An open block's VM address is pinned with `ip -6 neigh replace ... nud
+//! permanent` to its `vm_mac`; stale permanent entries inside a pool cidr6
+//! are removed. Order: neighbour pins; route changes that close a block
+//! (to blackhole, or deleted); the v6 ruleset; routes that open a block;
+//! unpins. A neighbour failure is reported in the status but does not stop
+//! the route steps, and fails closed per block: an open block whose pin is
+//! not confirmed this sync is (or stays) blackholed.
+//!
 //! Needs `CAP_NET_ADMIN` (already granted by the systemd unit). Forwarded
 //! traffic must also be admitted by whatever forward policy the host has
 //! (e.g. an `ip proxy_router` table with policy drop); this module does not
@@ -101,6 +114,9 @@ async fn sync_once(state: &AppState) -> anyhow::Result<HostingStatus> {
         });
     }
 
+    // Failures that must not stop the rest of the sync (neighbour pins);
+    // reported in the status.
+    let mut soft_errors: Vec<String> = Vec::new();
     let pool_nets: Vec<Ipv4Net> = pools.iter().map(|p| p.cidr).collect();
     let desired: BTreeSet<Ipv4Addr> = allocations
         .iter()
@@ -213,13 +229,83 @@ async fn sync_once(state: &AppState) -> anyhow::Result<HostingStatus> {
     // VM-facing interfaces are the ones holding an address in a pool's cidr6
     // (the proxy is ::1 there); isolation is matched on them.
     let prefixes6: Vec<ipnet::Ipv6Net> = pools.iter().filter_map(|p| p.cidr6).collect();
+    let addr6 = if prefixes6.is_empty() {
+        String::new()
+    } else {
+        run_capture("ip", &["-6", "-o", "addr", "show"]).await?
+    };
     if !prefixes6.is_empty() {
-        v6.vm_interfaces = generator::interfaces_holding(
-            &run_capture("ip", &["-6", "-o", "addr", "show"]).await?,
-            &prefixes6,
-        );
+        v6.vm_interfaces = generator::interfaces_holding(&addr6, &prefixes6);
     }
+    // Routed /64s (pools with a routed6): every block of every pool address
+    // gets a `proto 77` route -- via the VM's cidr6 address for an active
+    // allocation, a blackhole otherwise -- and each open block (vm_mac set)
+    // pins its VM's on-link address to that MAC.
+    let dev_for = |net: ipnet::Ipv6Net| {
+        generator::interfaces_holding(&addr6, &[net])
+            .into_iter()
+            .next()
+    };
+    let desired_routes = generator::desired_routes6(&allocations, &pools, dev_for);
+    let blocks6 = generator::routed_blocks(&allocations, &pools);
+    let desired_neigh = generator::desired_neighbours6(&blocks6, &desired_routes);
+    let current_routes = generator::parse_routes6(
+        &run_capture(
+            "ip",
+            &["-6", "route", "show", "proto", generator::ROUTE6_PROTO],
+        )
+        .await?,
+    );
+    // (1) Neighbour pins first: they only protect, never open anything. A
+    // failure is reported, not fatal, and fails closed per block: a block
+    // whose pin is not confirmed stays (or becomes) a blackhole.
+    let current_neigh = match run_capture("ip", &["-6", "neigh", "show", "nud", "permanent"]).await
+    {
+        Ok(text) => Some(generator::parse_neighbours(&text)),
+        Err(e) => {
+            soft_errors.push(format!("reading neighbour entries: {e}"));
+            None
+        }
+    };
+    let (mut confirmed, to_pin) = generator::pins_to_apply(&desired_neigh, current_neigh.as_ref());
+    for n in to_pin {
+        match run_args(&generator::neigh6_replace_args(&n)).await {
+            Ok(()) => {
+                tracing::info!(address = %n.ip, mac = %n.mac, "hosting: VM neighbour entry pinned");
+                confirmed.push(n);
+            }
+            Err(e) => soft_errors.push(format!(
+                "pinning {} (its routed /64 stays blackholed): {e}",
+                n.ip
+            )),
+        }
+    }
+    let gated = generator::gate_routes6(&desired_routes, &desired_neigh, &confirmed);
+    let plan = generator::plan_routes6_phased(&gated, &current_routes);
+    // (2) Close: no block may route to a VM once the ruleset that filters it
+    // is gone (the forward chain is policy accept).
+    for op in &plan.close {
+        run_args(&op.args()).await?;
+        tracing::info!(change = ?op, "hosting: routed /64 closed");
+    }
+    // (3) The ruleset.
     apply_ruleset(&generator::generate_ruleset_v6(&allocations, &pools, &v6)).await?;
+    // (4) Open: routes to VMs whose rules are now loaded and pins confirmed.
+    for op in &plan.open {
+        run_args(&op.args()).await?;
+        tracing::info!(change = ?op, "hosting: routed /64 opened");
+    }
+    // (5) Unpin stale entries (only when the table could be read).
+    let unpin = match &current_neigh {
+        Some(current) => generator::plan_neighbours6(&desired_neigh, current, &prefixes6).1,
+        None => Vec::new(),
+    };
+    for (ip, dev) in &unpin {
+        match run_args(&generator::neigh6_del_args(ip, dev)).await {
+            Ok(()) => tracing::info!(address = %ip, "hosting: VM neighbour entry unpinned"),
+            Err(e) => soft_errors.push(format!("unpinning {ip}: {e}")),
+        }
+    }
     EVER_APPLIED.store(true, Ordering::Relaxed);
     for ip in &remove {
         run_checked("ip", &["addr", "del", &format!("{ip}/32"), "dev", "lo"]).await?;
@@ -231,10 +317,13 @@ async fn sync_once(state: &AppState) -> anyhow::Result<HostingStatus> {
         pools = pools.len(),
         "hosting ruleset applied"
     );
+    for e in &soft_errors {
+        tracing::error!(error = %e, "hosting sync step failed");
+    }
     Ok(HostingStatus {
         last_sync_at: Some(Utc::now()),
-        ok: true,
-        error: None,
+        ok: soft_errors.is_empty(),
+        error: (!soft_errors.is_empty()).then(|| soft_errors.join("; ")),
         active_allocations: desired.len(),
         inert: false,
     })
@@ -252,6 +341,11 @@ async fn run_capture(program: &str, args: &[&str]) -> anyhow::Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Runs `ip` with owned arguments, discarding the output.
+async fn run_args(args: &[String]) -> anyhow::Result<()> {
+    run_checked("ip", &args.iter().map(String::as_str).collect::<Vec<_>>()).await
 }
 
 /// Like `run_capture` but discards the output.
@@ -310,14 +404,28 @@ fn item(name: &'static str, ok: bool, detail: impl Into<String>) -> CheckItem {
     }
 }
 
+/// The routed-`/64` part of an allocation check, for a pool with a `routed6`.
+pub struct RouteCheck<'a> {
+    /// `(block, via)`; `None` when the pool has a `routed6` but this
+    /// allocation gets no block (it would overlap a pool's `cidr6`).
+    pub block: Option<(ipnet::Ipv6Net, std::net::Ipv6Addr)>,
+    /// True when the allocation has a `vm_mac`; without one the block is
+    /// routed but closed.
+    pub open: bool,
+    /// Output of `ip -6 route show proto 77`, or why it could not be read.
+    pub routes: Result<&'a str, &'a str>,
+}
+
 /// Judges the live host state for one allocation. `lo` is the output of
 /// `ip -4 -o addr show dev lo`, `ruleset` that of `nft list table ip
 /// rust_proxy_hosting`; either is an error string when it could not be read.
+/// `route` is present when the allocation's pool has a `routed6`.
 pub fn evaluate_check(
     a: &Allocation,
     lo: Result<&str, &str>,
     ruleset: Result<&str, &str>,
     ping: Option<bool>,
+    route: Option<RouteCheck<'_>>,
 ) -> Vec<CheckItem> {
     let Some(vm) = a.vm_ip.filter(|_| a.is_active()) else {
         return vec![item(
@@ -385,6 +493,41 @@ pub fn evaluate_check(
         }
     }
 
+    if let Some(route) = route {
+        out.push(match (route.block, route.routes) {
+            (None, _) => item(
+                "routed6_route",
+                false,
+                "no routed /64: this address's block would overlap a pool's cidr6",
+            ),
+            (Some((block, via)), Ok(text)) => {
+                let found = generator::parse_routes6(text)
+                    .iter()
+                    .any(|r| r.dst == block && r.via == Some(via));
+                if found && route.open {
+                    item("routed6_route", true, format!("{block} routed via {via}"))
+                } else if found {
+                    item(
+                        "routed6_route",
+                        false,
+                        format!("{block} is routed via {via} but closed: set vm_mac to open it"),
+                    )
+                } else {
+                    item(
+                        "routed6_route",
+                        false,
+                        format!("no route {block} via {via} -- sync has not applied it"),
+                    )
+                }
+            }
+            (Some(_), Err(e)) => item(
+                "routed6_route",
+                false,
+                format!("could not read IPv6 routes: {e}"),
+            ),
+        });
+    }
+
     out.push(match ping {
         Some(true) => item("vm_reachable", true, format!("{vm} answers ping")),
         Some(false) => item(
@@ -412,7 +555,9 @@ async fn ping_once(ip: Ipv4Addr) -> Option<bool> {
 
 /// Inspects the live host for one allocation. Read-only: runs `ip`, `nft
 /// list` and a single ping, changes nothing.
-pub async fn check_allocation(a: &Allocation) -> CheckReport {
+pub async fn check_allocation(a: &Allocation, pools: &[model::HostingPool]) -> CheckReport {
+    let pool = pools.iter().find(|p| p.name == a.pool);
+    let has_routed6 = pool.is_some_and(|p| p.routed6.is_some() && p.cidr6.is_some());
     let checks = if a.is_active() {
         let lo = run_capture("ip", &["-4", "-o", "addr", "show", "dev", "lo"]).await;
         let rules = run_capture("nft", &["list", "table", "ip", generator::TABLE]).await;
@@ -420,16 +565,37 @@ pub async fn check_allocation(a: &Allocation) -> CheckReport {
             Some(vm) => ping_once(vm).await,
             None => None,
         };
+        let routes = if has_routed6 {
+            Some(
+                run_capture(
+                    "ip",
+                    &["-6", "route", "show", "proto", generator::ROUTE6_PROTO],
+                )
+                .await
+                .map_err(|e| e.to_string()),
+            )
+        } else {
+            None
+        };
         let lo = lo.as_deref().map_err(|e| e.to_string());
         let rules = rules.as_deref().map_err(|e| e.to_string());
+        let route = match (pool, &routes) {
+            (Some(p), Some(r)) => Some(RouteCheck {
+                block: model::routed_block6(p, pools, a).zip(model::vm_ip6(p, a)),
+                open: a.vm_mac.is_some(),
+                routes: r.as_deref().map_err(String::as_str),
+            }),
+            _ => None,
+        };
         evaluate_check(
             a,
             lo.as_deref().map_err(String::as_str),
             rules.as_deref().map_err(String::as_str),
             ping,
+            route,
         )
     } else {
-        evaluate_check(a, Ok(""), Ok(""), None)
+        evaluate_check(a, Ok(""), Ok(""), None, None)
     };
     CheckReport {
         id: a.id,
@@ -450,12 +616,13 @@ mod tests {
         Allocation {
             id: Uuid::new_v4(),
             pool: "standard".into(),
-            public_ip: "204.52.221.226".parse().unwrap(),
+            public_ip: "203.0.113.226".parse().unwrap(),
             name: "web".into(),
             customer: String::new(),
             notes: String::new(),
             vm_ip: Some("172.16.63.2".parse().unwrap()),
             vm_id: None,
+            vm_mac: None,
             forward: ForwardMode::All,
             ports: vec![],
             enabled: true,
@@ -464,13 +631,13 @@ mod tests {
     }
 
     const LO: &str =
-        "1: lo    inet 127.0.0.1/8 scope host lo\n1: lo    inet 204.52.221.226/32 scope global lo";
+        "1: lo    inet 127.0.0.1/8 scope host lo\n1: lo    inet 203.0.113.226/32 scope global lo";
 
     #[test]
     fn healthy_allocation_passes_every_check() {
         let a = active();
         let rules = generator::generate_ruleset(std::slice::from_ref(&a));
-        let checks = evaluate_check(&a, Ok(LO), Ok(&rules), Some(true));
+        let checks = evaluate_check(&a, Ok(LO), Ok(&rules), Some(true), None);
         assert!(checks.iter().all(|c| c.ok), "{checks:?}");
         assert_eq!(checks.len(), 5);
     }
@@ -483,13 +650,14 @@ mod tests {
             Ok("1: lo inet 127.0.0.1/8"),
             Ok("table ip x {}"),
             Some(false),
+            None,
         );
         let failed: Vec<_> = checks.iter().filter(|c| !c.ok).map(|c| c.name).collect();
         assert_eq!(
             failed,
             ["address_on_lo", "dnat_rule", "snat_rule", "vm_reachable"]
         );
-        let checks = evaluate_check(&a, Err("boom"), Err("denied"), None);
+        let checks = evaluate_check(&a, Err("boom"), Err("denied"), None, None);
         assert_eq!(checks.iter().filter(|c| !c.ok).count(), 5 - 1);
     }
 
@@ -497,9 +665,61 @@ mod tests {
     fn inactive_allocation_is_one_failed_check() {
         let mut a = active();
         a.vm_ip = None;
-        let checks = evaluate_check(&a, Ok(""), Ok(""), None);
+        let checks = evaluate_check(&a, Ok(""), Ok(""), None, None);
         assert_eq!(checks.len(), 1);
         assert!(!checks[0].ok);
         assert!(checks[0].detail.contains("reserved"));
+    }
+
+    #[test]
+    fn routed_block_route_is_its_own_check_line() {
+        let a = active();
+        let rules = generator::generate_ruleset(std::slice::from_ref(&a));
+        let block: ipnet::Ipv6Net = "2001:db8:1:226::/64".parse().unwrap();
+        let via: std::net::Ipv6Addr = "2001:db8:1:241::226".parse().unwrap();
+        let routes =
+            "2001:db8:1:226::/64 via 2001:db8:1:241::226 dev eth1 metric 1024 pref medium\n";
+        let run = |block, routes| {
+            evaluate_check(
+                &a,
+                Ok(LO),
+                Ok(&rules),
+                Some(true),
+                Some(RouteCheck {
+                    block,
+                    routes,
+                    open: true,
+                }),
+            )
+        };
+        let checks = run(Some((block, via)), Ok(routes));
+        assert_eq!(checks.len(), 6);
+        assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+        let route = |checks: &[CheckItem]| {
+            checks
+                .iter()
+                .find(|c| c.name == "routed6_route")
+                .cloned()
+                .unwrap()
+        };
+        assert!(!route(&run(Some((block, via)), Ok(""))).ok);
+        let other_via = "2001:db8:1:226::/64 via 2001:db8:1:241::227 dev eth1\n";
+        assert!(!route(&run(Some((block, via)), Ok(other_via))).ok);
+        assert!(!route(&run(Some((block, via)), Err("denied"))).ok);
+        let closed = evaluate_check(
+            &a,
+            Ok(LO),
+            Ok(&rules),
+            Some(true),
+            Some(RouteCheck {
+                block: Some((block, via)),
+                routes: Ok(routes),
+                open: false,
+            }),
+        );
+        let closed = route(&closed);
+        assert!(!closed.ok && closed.detail.contains("vm_mac"), "{closed:?}");
+        let clash = route(&run(None, Ok(routes)));
+        assert!(!clash.ok && clash.detail.contains("overlap"), "{clash:?}");
     }
 }

@@ -436,6 +436,10 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let _ = sqlx::query("ALTER TABLE hosting_pools ADD COLUMN cidr6 TEXT")
         .execute(pool)
         .await;
+    // Routed IPv6 prefix carved into one /64 per allocation; additive as above.
+    let _ = sqlx::query("ALTER TABLE hosting_pools ADD COLUMN routed6 TEXT")
+        .execute(pool)
+        .await;
     sqlx::query(
         r#"
         CREATE TABLE IF NOT EXISTS hosting_allocations (
@@ -456,6 +460,10 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+    // The VM NIC's MAC, which opens and binds a routed IPv6 /64; additive.
+    let _ = sqlx::query("ALTER TABLE hosting_allocations ADD COLUMN vm_mac TEXT")
+        .execute(pool)
+        .await;
 
     // Only `token_hash` is ever persisted -- the plaintext token is shown
     // to the caller exactly once, at creation, and never stored anywhere.
@@ -2618,7 +2626,7 @@ pub async fn save_port_rules(pool: &SqlitePool, rules: &[PortRule]) -> Result<()
 
 /// Loads the hosting address pools.
 pub async fn load_hosting_pools(pool: &SqlitePool) -> Result<Vec<HostingPool>, sqlx::Error> {
-    let rows = sqlx::query("SELECT name, cidr, description, reserved, vm_cidr, gateway, cidr6 FROM hosting_pools ORDER BY name")
+    let rows = sqlx::query("SELECT name, cidr, description, reserved, vm_cidr, gateway, cidr6, routed6 FROM hosting_pools ORDER BY name")
         .fetch_all(pool)
         .await?;
     // A row that no longer parses is skipped rather than aborting startup;
@@ -2645,6 +2653,9 @@ pub async fn load_hosting_pools(pool: &SqlitePool) -> Result<Vec<HostingPool>, s
                 cidr6: row
                     .get::<Option<String>, _>("cidr6")
                     .and_then(|s| s.parse().ok()),
+                routed6: row
+                    .get::<Option<String>, _>("routed6")
+                    .and_then(|s| s.parse().ok()),
             })
         })
         .collect())
@@ -2652,7 +2663,7 @@ pub async fn load_hosting_pools(pool: &SqlitePool) -> Result<Vec<HostingPool>, s
 
 /// Loads the hosting allocations.
 pub async fn load_hosting_allocations(pool: &SqlitePool) -> Result<Vec<Allocation>, sqlx::Error> {
-    let rows = sqlx::query("SELECT id, pool, public_ip, name, customer, notes, vm_ip, vm_id, forward, ports, enabled, created_at FROM hosting_allocations ORDER BY public_ip")
+    let rows = sqlx::query("SELECT id, pool, public_ip, name, customer, notes, vm_ip, vm_id, vm_mac, forward, ports, enabled, created_at FROM hosting_allocations ORDER BY public_ip")
         .fetch_all(pool)
         .await?;
     Ok(rows
@@ -2671,6 +2682,9 @@ pub async fn load_hosting_allocations(pool: &SqlitePool) -> Result<Vec<Allocatio
                 vm_id: row
                     .get::<Option<i64>, _>("vm_id")
                     .and_then(|v| u32::try_from(v).ok()),
+                vm_mac: row
+                    .get::<Option<String>, _>("vm_mac")
+                    .and_then(|s| crate::hosting::model::parse_mac(&s)),
                 forward: match row.get::<String, _>("forward").as_str() {
                     "ports" => ForwardMode::Ports,
                     _ => ForwardMode::All,
@@ -2706,7 +2720,7 @@ pub async fn save_hosting(
             .map(|ip| ip.to_string())
             .collect::<Vec<_>>()
             .join(",");
-        sqlx::query("INSERT INTO hosting_pools (name, cidr, description, reserved, vm_cidr, gateway, cidr6) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO hosting_pools (name, cidr, description, reserved, vm_cidr, gateway, cidr6, routed6) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
             .bind(&p.name)
             .bind(p.cidr.to_string())
             .bind(&p.description)
@@ -2714,6 +2728,7 @@ pub async fn save_hosting(
             .bind(p.vm_cidr.map(|n| n.to_string()))
             .bind(p.gateway.map(|ip| ip.to_string()))
             .bind(p.cidr6.map(|n| n.to_string()))
+            .bind(p.routed6.map(|n| n.to_string()))
             .execute(&mut *tx)
             .await?;
     }
@@ -2722,7 +2737,7 @@ pub async fn save_hosting(
             ForwardMode::All => "all",
             ForwardMode::Ports => "ports",
         };
-        sqlx::query("INSERT INTO hosting_allocations (id, pool, public_ip, name, customer, notes, vm_ip, vm_id, forward, ports, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO hosting_allocations (id, pool, public_ip, name, customer, notes, vm_ip, vm_id, vm_mac, forward, ports, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             .bind(a.id.to_string())
             .bind(&a.pool)
             .bind(a.public_ip.to_string())
@@ -2731,6 +2746,7 @@ pub async fn save_hosting(
             .bind(&a.notes)
             .bind(a.vm_ip.map(|ip| ip.to_string()))
             .bind(a.vm_id.map(i64::from))
+            .bind(a.vm_mac.clone())
             .bind(forward)
             .bind(serde_json::to_string(&a.ports).unwrap_or_else(|_| "[]".into()))
             .bind(a.enabled as i64)
@@ -2956,22 +2972,24 @@ mod tests {
     fn sample_hosting() -> (HostingPool, Allocation) {
         let pool = HostingPool {
             name: "standard".into(),
-            cidr: "204.52.221.224/28".parse().unwrap(),
+            cidr: "203.0.113.224/28".parse().unwrap(),
             description: "standard hosting".into(),
-            reserved: vec!["204.52.221.225".parse().unwrap()],
+            reserved: vec!["203.0.113.225".parse().unwrap()],
             vm_cidr: Some("172.16.63.0/24".parse().unwrap()),
             gateway: Some("172.16.63.1".parse().unwrap()),
             cidr6: None,
+            routed6: None,
         };
         let alloc = Allocation {
             id: Uuid::new_v4(),
             pool: "standard".into(),
-            public_ip: "204.52.221.226".parse().unwrap(),
+            public_ip: "203.0.113.226".parse().unwrap(),
             name: "web01".into(),
             customer: "Acme".into(),
             notes: "line1\nline2".into(),
             vm_ip: Some("172.16.63.10".parse().unwrap()),
             vm_id: Some(4001),
+            vm_mac: Some("bc:24:11:00:02:26".into()),
             forward: ForwardMode::Ports,
             ports: vec![
                 PortSpec {
@@ -3012,6 +3030,7 @@ mod tests {
         assert_eq!(got.forward, ForwardMode::Ports);
         assert_eq!(got.vm_ip, a.vm_ip);
         assert_eq!(got.vm_id, Some(4001));
+        assert_eq!(got.vm_mac.as_deref(), Some("bc:24:11:00:02:26"));
         assert_eq!(got.notes, "line1\nline2");
         assert_eq!(got.created_at.timestamp(), a.created_at.timestamp());
     }
@@ -3930,7 +3949,7 @@ mod tests {
         // ("10.0.0.0/24" vs "2.2.2.2/32") where plain text sort and
         // numeric address sort disagree -- '1' < '2' puts "10." first
         // lexicographically, but 2.2.2.2 is numerically the lower address.
-        add_acl_ip_entry(&pool, acl_id, "204.52.221.6/32", None)
+        add_acl_ip_entry(&pool, acl_id, "203.0.113.6/32", None)
             .await
             .unwrap();
         add_acl_ip_entry(&pool, acl_id, "10.0.0.0/24", None)
@@ -3950,7 +3969,7 @@ mod tests {
             vec![
                 "2.2.2.2/32",
                 "10.0.0.0/24",
-                "204.52.221.6/32",
+                "203.0.113.6/32",
                 "2001:db8::/32",
             ]
         );

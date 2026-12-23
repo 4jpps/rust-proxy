@@ -93,7 +93,7 @@ lock yourself out. SSH on port 22 remains open as your way back in.
 
 ```sh
 curl -s "${H[@]}" -X POST $API/api/hosting/pools \
-  -d '{"name":"standard","cidr":"204.52.221.224/28","reserved":["204.52.221.225"],
+  -d '{"name":"standard","cidr":"203.0.113.224/28","reserved":["203.0.113.225"],
        "vm_cidr":"192.0.2.0/24","gateway":"192.0.2.1"}'
 
 curl -s "${H[@]}" -X POST $API/api/hosting/allocations \

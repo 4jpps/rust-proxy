@@ -1562,6 +1562,7 @@ async function openAllocDrawer(id) {
   <fieldset><legend>Virtual machine</legend><div class="fgrid">
     ${fld({ name: 'vm_ip', label: 'VM private IP', value: a && a.vm_ip ? a.vm_ip : '', mono: true, placeholder: a ? 'blank clears it' : 'blank assigns the next free one', help: 'Inside the pool\'s VM network.' })}
     ${fld({ name: 'vm_id', label: 'Proxmox VM ID (optional)', type: 'number', value: a && a.vm_id ? a.vm_id : '', attrs: 'min="1"' })}
+    ${fld({ name: 'vm_mac', label: 'VM MAC address (optional)', value: a && a.vm_mac ? a.vm_mac : '', mono: true, placeholder: 'bc:24:11:00:00:01', help: 'The VM NIC\'s MAC. Opens the routed IPv6 /64 (if the pool has one); without it the block stays closed.' })}
   </div>
   ${a ? '' : `<div class="checks">${chk({ name: 'reserve_only', label: 'Reserve the public address only', help: 'No VM address is assigned. Forwarding starts once a VM IP is set.' })}</div>`}</fieldset>
   <fieldset><legend>Forwarding</legend>
@@ -1584,9 +1585,9 @@ async function openAllocDrawer(id) {
       const fd = new FormData(form), fwd = fd.get('forward');
       const ports = fwd === 'ports' ? readPorts(form) : [];
       if (fwd === 'ports' && !ports.length) throw new Error('Add at least one port, or choose "All ports".');
-      const vmIp = (fd.get('vm_ip') || '').trim(), vmId = fd.get('vm_id');
+      const vmIp = (fd.get('vm_ip') || '').trim(), vmId = fd.get('vm_id'), vmMac = (fd.get('vm_mac') || '').trim();
       if (a) {
-        await send('PATCH', `/api/hosting/allocations/${a.id}`, { name: fd.get('name').trim(), customer: fd.get('customer').trim(), notes: fd.get('notes'), vm_ip: vmIp || null, vm_id: vmId ? Number(vmId) : null, forward: fwd, ports, enabled: fd.get('enabled') === 'on' });
+        await send('PATCH', `/api/hosting/allocations/${a.id}`, { name: fd.get('name').trim(), customer: fd.get('customer').trim(), notes: fd.get('notes'), vm_ip: vmIp || null, vm_id: vmId ? Number(vmId) : null, vm_mac: vmMac || null, forward: fwd, ports, enabled: fd.get('enabled') === 'on' });
         toast(`Saved ${a.name}`, 'ok');
       } else {
         const body = { pool: fd.get('pool'), name: fd.get('name').trim(), customer: fd.get('customer').trim(), notes: fd.get('notes'), assign_vm_ip: fd.get('reserve_only') !== 'on', forward: fwd, ports, enabled: fd.get('enabled') === 'on' };
@@ -1594,6 +1595,7 @@ async function openAllocDrawer(id) {
         if (pip) body.public_ip = pip;
         if (vmIp) body.vm_ip = vmIp;
         if (vmId) body.vm_id = Number(vmId);
+        if (vmMac) body.vm_mac = vmMac;
         const made = await send('POST', '/api/hosting/allocations', body);
         toast(`Allocated ${made && made.public_ip ? made.public_ip : 'address'}`, 'ok');
       }
@@ -1609,7 +1611,7 @@ ACTIONS['alloc-info'] = (el) => {
   openDrawer({
     title: `${a.name}: build details`,
     body: p
-      ? `<p class="lead">Use these values when building the VM. The ipconfig line pastes straight into Proxmox cloud-init.</p><dl class="kvs">${kv('Public IP', p.public_ip, true)}${kv('Private IP', p.private_ip, true)}${kv('Gateway', p.gateway || 'none', !!p.gateway)}${kv('Netmask', p.netmask, true)}${kv('CIDR', p.cidr, true)}${kv('Hostname', p.hostname, true)}${kv('ipconfig0', p.ipconfig0, true)}</dl>`
+      ? `<p class="lead">Use these values when building the VM. The ipconfig line pastes straight into Proxmox cloud-init.</p><dl class="kvs">${kv('Public IP', p.public_ip, true)}${kv('Private IP', p.private_ip, true)}${kv('Gateway', p.gateway || 'none', !!p.gateway)}${kv('Netmask', p.netmask, true)}${kv('CIDR', p.cidr, true)}${kv('Hostname', p.hostname, true)}${p.ip6 ? kv('IPv6', p.ip6, true) : ''}${p.routed6 ? kv('Routed /64', p.routed6, true) : ''}${kv('ipconfig0', p.ipconfig0, true)}</dl>`
       : `<p class="lead">No build details yet. This allocation needs a VM private IP, and its pool needs a VM network.</p>${a.vm_cidr ? '' : '<p class="help">The pool has no VM network configured. Add one under Hosting, Pools.</p>'}`,
   });
 };
@@ -1642,7 +1644,7 @@ function pPools() {
     return '<tr>' + td('Class', classBadge(p.name) + (p.description ? `<span class="sub">${esc(p.description)}</span>` : '')) +
       td('Public range', `<span class="m">${esc(p.cidr)}</span>`) +
       td('Usage', `<span class="bar ${pct >= 90 ? 'error' : pct >= 70 ? 'warn' : ''}" role="img" aria-label="${pct}% used"><i style="width:${pct}%"></i></span><span class="sub">${p.allocated} of ${p.usable} used · ${p.free} free</span>`) +
-      td('VM network', p.vm_cidr ? `<span class="m">${esc(p.vm_cidr)}</span><span class="sub">gateway ${esc(p.gateway)}</span>` : '<span class="faint">not set</span>') +
+      td('VM network', (p.vm_cidr ? `<span class="m">${esc(p.vm_cidr)}</span><span class="sub">gateway ${esc(p.gateway)}</span>` : '<span class="faint">not set</span>') + (p.cidr6 ? `<span class="sub m">${esc(p.cidr6)}${p.routed6 ? ` · routed ${esc(p.routed6)}` : ''}</span>` : '')) +
       actsTd(abtn('pool-edit', p.name, 'Edit') + abtn('pool-del', p.name, 'Delete', 'danger')) + '</tr>';
   }));
 }
@@ -1654,18 +1656,23 @@ function openPoolDrawer(name) {
     title: p ? `Edit ${p.name}` : 'New pool', submitLabel: p ? 'Save changes' : 'Create pool',
     body: `<fieldset><legend>Public addresses</legend><div class="fgrid">
       ${p ? `<div class="field"><label>Class name</label><div class="static">${classBadge(p.name)}</div></div>` : fld({ name: 'name', label: 'Class name', required: true, placeholder: 'standard', help: 'Used as the class when allocating, for example standard or ham.' })}
-      ${fld({ name: 'cidr', label: 'Public range (CIDR)', value: p ? p.cidr : '', required: true, mono: true, placeholder: '204.52.221.224/28', help: 'A /24 or smaller, publicly routable.' })}
+      ${fld({ name: 'cidr', label: 'Public range (CIDR)', value: p ? p.cidr : '', required: true, mono: true, placeholder: '203.0.113.224/28', help: 'A /24 or smaller, publicly routable.' })}
       ${fld({ name: 'description', label: 'Description', value: p ? p.description : '', wide: true })}
       ${ta({ name: 'reserved', label: 'Reserved addresses (one per line)', value: p ? (p.reserved || []).join('\n') : '', rows: 3, help: 'Never handed out, for example the network, router and the proxy itself.' })}
     </div></fieldset>
     <fieldset><legend>VM network</legend><div class="fgrid">
       ${fld({ name: 'vm_cidr', label: 'VM private range (CIDR)', value: p && p.vm_cidr ? p.vm_cidr : '', mono: true, placeholder: '192.0.2.0/24' })}
       ${fld({ name: 'gateway', label: 'Gateway', value: p && p.gateway ? p.gateway : '', mono: true, placeholder: '192.0.2.1' })}
-    </div><p class="help">Set both or neither. With them, new allocations get a VM private IP automatically and build details become available.</p></fieldset>`,
+    </div><p class="help">Set both or neither. With them, new allocations get a VM private IP automatically and build details become available.</p></fieldset>
+    <fieldset><legend>IPv6</legend><div class="fgrid">
+      ${fld({ name: 'cidr6', label: 'VM IPv6 prefix (on-link)', value: p && p.cidr6 ? p.cidr6 : '', mono: true, placeholder: '2001:db8:1:241::/64', help: 'Shared VM network; the proxy is ::1 and a VM gets ::<last octet>.' })}
+      ${fld({ name: 'routed6', label: 'Routed IPv6 base', value: p && p.routed6 ? p.routed6 : '', mono: true, placeholder: '2001:db8:1::/52', help: 'A /48 to /52; each VM gets its own /64, base plus the last octet (.228 is :228::/64). Needs the on-link prefix.' })}
+    </div></fieldset>`,
     onSubmit: async (form) => {
       const fd = new FormData(form);
-      const body = { cidr: fd.get('cidr').trim(), description: fd.get('description').trim(), reserved: lines(fd.get('reserved')), vm_cidr: fd.get('vm_cidr').trim() || null, gateway: fd.get('gateway').trim() || null };
+      const body = { cidr: fd.get('cidr').trim(), description: fd.get('description').trim(), reserved: lines(fd.get('reserved')), vm_cidr: fd.get('vm_cidr').trim() || null, gateway: fd.get('gateway').trim() || null, cidr6: fd.get('cidr6').trim() || null, routed6: fd.get('routed6').trim() || null };
       if (!!body.vm_cidr !== !!body.gateway) throw new Error('Set both the VM range and the gateway, or leave both blank.');
+      if (body.routed6 && !body.cidr6) throw new Error('A routed IPv6 base needs the on-link IPv6 prefix too.');
       if (p) await send('PUT', `/api/hosting/pools/${encodeURIComponent(p.name)}`, body);
       else await send('POST', '/api/hosting/pools', Object.assign({ name: fd.get('name').trim() }, body));
       toast(p ? 'Pool saved' : 'Pool created', 'ok'); refresh('pools', 'hstatus', 'dash');

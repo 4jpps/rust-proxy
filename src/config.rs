@@ -1680,13 +1680,13 @@ dns_api_token = "token-placeholder"
             r#"{}
 [[hosting.pools]]
 name = "standard"
-cidr = "204.52.221.224/28"
+cidr = "203.0.113.224/28"
 vm_cidr = "172.16.63.0/24"
 gateway = "172.16.63.1"
 
 [[hosting.pools]]
 name = "ham"
-cidr = "44.30.51.224/28"
+cidr = "198.51.100.224/28"
 vm_cidr = "172.16.63.0/24"
 gateway = "172.16.63.1"
 "#,
