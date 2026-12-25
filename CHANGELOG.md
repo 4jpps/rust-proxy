@@ -1,5 +1,19 @@
 # Changelog
 
+## [26.12.24.2005] - 2026-12-24
+
+- **Request smuggling: a repeated `chunked` is no longer passed upstream.**
+  `Transfer-Encoding: chunked, chunked` (or two `chunked` headers) was
+  forwarded as sent while the body was re-chunked once, so a backend that
+  reads the list literally could frame the body differently from the proxy.
+  The header sent upstream is now any other codings plus one final
+  `chunked`; a plain `chunked` request is unchanged.
+- **58 end-to-end request-smuggling tests** against a raw backend, covering
+  the cases behind Pingora's 2026 advisories (CVE-2026-2833 Upgrade with a
+  pipelined request, CVE-2026-2835 HTTP/1.0 and Transfer-Encoding /
+  Content-Length framing) plus HTTP/2 to HTTP/1.1 length mismatches and
+  pooled-connection reuse. CVE-2026-2836 (cache key) does not apply: no cache.
+
 ## [26.12.24.1955] - 2026-12-24
 
 - **Security updates; `cargo audit` reports no vulnerabilities.** The
