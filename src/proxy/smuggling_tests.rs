@@ -824,7 +824,6 @@ framing_case!(
     )
 );
 framing_case!(
-    #[ignore = "FINDING: Transfer-Encoding naming chunked twice is forwarded verbatim while the body is chunked once"]
     te_chunked_chunked_list,
     format!(
         "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked, chunked\r\n\r\n{}",
@@ -832,7 +831,6 @@ framing_case!(
     )
 );
 framing_case!(
-    #[ignore = "FINDING: Transfer-Encoding naming chunked twice is forwarded verbatim while the body is chunked once"]
     te_chunked_twice_as_headers,
     format!(
         "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\

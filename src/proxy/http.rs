@@ -207,6 +207,33 @@ fn rewrite_samesite_none_to_lax(headers: &mut hyper::HeaderMap) {
     }
 }
 
+/// Rewrites a request's `Transfer-Encoding` to exactly what is sent
+/// upstream. hyper's server has already removed the chunked framing (it
+/// only accepts a request whose final coding is `chunked`) and its client
+/// applies chunked once again, so the header must name `chunked` once, last.
+/// Forwarded verbatim, `chunked, chunked` (or two `chunked` headers) would
+/// tell a backend that reads the list literally to un-chunk twice and frame
+/// the body differently from this proxy. Other codings (`gzip`) are kept in
+/// order. A no-op for requests without the header and for a plain `chunked`.
+fn normalize_transfer_encoding(headers: &mut hyper::HeaderMap) {
+    let te = hyper::header::TRANSFER_ENCODING;
+    if !headers.contains_key(&te) {
+        return;
+    }
+    let mut codings: Vec<String> = headers
+        .get_all(&te)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|c| c.trim_matches([' ', '\t']).to_string())
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("chunked"))
+        .collect();
+    codings.push("chunked".to_string());
+    if let Ok(value) = hyper::header::HeaderValue::from_str(&codings.join(", ")) {
+        headers.insert(te, value);
+    }
+}
+
 /// Opens a fresh connection to `upstream` (TLS when `opts.https`) and
 /// completes the HTTP/1.1 client handshake.
 async fn open_upstream(
@@ -368,6 +395,8 @@ pub async fn forward_http(
     // framing at all, which HTTP/1.1 reads as an empty body, so the upstream got nothing (seen as a
     // large git push reaching GitLab as 483 bytes and failing with a 500).
     *req.version_mut() = hyper::Version::HTTP_11;
+
+    normalize_transfer_encoding(req.headers_mut());
 
     let want_upgrade = opts.websockets_enabled && is_websocket_upgrade(&req);
     let client_upgrade = want_upgrade.then(|| hyper::upgrade::on(&mut req));
@@ -836,6 +865,34 @@ mod tests {
             .body(())
             .unwrap();
         assert!(is_websocket_upgrade(&req));
+    }
+
+    #[test]
+    fn transfer_encoding_is_rewritten_to_a_single_final_chunked() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["chunked"], "chunked"),
+            (&["Chunked"], "chunked"),
+            (&["chunked, chunked"], "chunked"),
+            (&["chunked", "chunked"], "chunked"),
+            (&["gzip, chunked"], "gzip, chunked"),
+            (&["identity", "chunked"], "identity, chunked"),
+        ];
+        for (input, want) in cases {
+            let mut headers = hyper::HeaderMap::new();
+            for v in *input {
+                headers.append(hyper::header::TRANSFER_ENCODING, v.parse().unwrap());
+            }
+            normalize_transfer_encoding(&mut headers);
+            let got: Vec<_> = headers
+                .get_all(hyper::header::TRANSFER_ENCODING)
+                .iter()
+                .map(|v| v.to_str().unwrap())
+                .collect();
+            assert_eq!(got, [*want], "{input:?}");
+        }
+        let mut headers = hyper::HeaderMap::new();
+        normalize_transfer_encoding(&mut headers);
+        assert!(headers.is_empty());
     }
 
     #[test]
