@@ -22,6 +22,8 @@ pub mod pool;
 pub mod quic;
 pub mod revocation;
 pub mod router;
+#[cfg(test)]
+mod smuggling_tests;
 pub mod tls;
 pub mod upstream_tls;
 
