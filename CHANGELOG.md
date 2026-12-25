@@ -1,5 +1,18 @@
 # Changelog
 
+## [26.12.24.1955] - 2026-12-24
+
+- **Security updates; `cargo audit` reports no vulnerabilities.** The
+  bundled SQLite moves to 3.54 (libsqlite3-sys 0.40, through sqlx 0.9), fixing
+  CVE-2026-119375 (stale page-cache memory read from a crafted database and
+  `-wal` pair). serde_json moves to 1.0.157 (RUSTSEC-2026-0649, -0650,
+  -0659: unchecked RawValue, stack overflow on deeply nested input) and
+  cookie to 0.18.3 (CVE-2026-140014). The unused `rsa` crate is no longer in
+  the lock file, and yanked serde and pin-project-lite versions are replaced.
+  sqlx no longer pulls in its own TLS stack (RustProxy's database is local
+  SQLite only). Opening real databases from both production proxies was
+  checked with the new build before release.
+
 ## [26.12.23.1015] - 2026-12-23
 
 - **Hosting: neighbour-pin failures fail closed per routed /64.** Sync now

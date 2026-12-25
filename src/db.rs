@@ -56,7 +56,7 @@ pub async fn backup_to(pool: &SqlitePool, destination: &Path) -> Result<(), sqlx
     // embedded single quotes, the same escaping SQL string literals
     // always use) and interpolated directly.
     let escaped = destination.to_string_lossy().replace('\'', "''");
-    sqlx::query(&format!("VACUUM INTO '{escaped}'"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("VACUUM INTO '{escaped}'")))
         .execute(pool)
         .await?;
     Ok(())
@@ -846,9 +846,9 @@ const USER_COLUMNS: &str = "id, username, password_hash, role, disabled, created
 
 /// Lists all users stored in the database (the owner account is not stored here).
 pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserRow>, sqlx::Error> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users ORDER BY username COLLATE NOCASE ASC"
-    ))
+    )))
     .fetch_all(pool)
     .await?;
     Ok(rows.iter().map(user_from_row).collect())
@@ -859,9 +859,9 @@ pub async fn find_user_by_username(
     pool: &SqlitePool,
     username: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users WHERE username = ? COLLATE NOCASE"
-    ))
+    )))
     .bind(username)
     .fetch_optional(pool)
     .await?;
@@ -870,10 +870,12 @@ pub async fn find_user_by_username(
 
 /// Looks up a user by ID.
 pub async fn find_user_by_id(pool: &SqlitePool, id: Uuid) -> Result<Option<UserRow>, sqlx::Error> {
-    let row = sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?"))
-        .bind(id.to_string())
-        .fetch_optional(pool)
-        .await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = ?"
+    )))
+    .bind(id.to_string())
+    .fetch_optional(pool)
+    .await?;
     Ok(row.as_ref().map(user_from_row))
 }
 
@@ -3732,7 +3734,7 @@ mod tests {
             "access_login_username",
             "access_login_password_hash",
         ] {
-            let result = sqlx::query(&format!("SELECT {column} FROM hosts"))
+            let result = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {column} FROM hosts")))
                 .fetch_optional(&pool)
                 .await;
             assert!(
@@ -4260,5 +4262,22 @@ mod tests {
         assert_eq!(load_commercial_license(&pool).await.unwrap(), Some(newer));
         clear_commercial_license(&pool).await.unwrap();
         assert!(load_commercial_license(&pool).await.unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod live_copy_check {
+    /// Opens a COPY of a real database (path in RP_DB_COPY) with this build's migrations.
+    /// Run by hand before deploying a database-library upgrade; ignored otherwise.
+    #[tokio::test]
+    #[ignore = "needs RP_DB_COPY"]
+    async fn a_copy_of_a_live_database_opens_and_lists_hosts() {
+        let path = std::env::var("RP_DB_COPY").expect("RP_DB_COPY");
+        let pool = super::connect(std::path::Path::new(&path))
+            .await
+            .expect("connect + migrate");
+        let hosts = super::load_hosts(&pool).await.expect("hosts");
+        println!("hosts: {}", hosts.len());
+        assert!(!hosts.is_empty());
     }
 }

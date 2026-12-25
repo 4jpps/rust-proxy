@@ -1,6 +1,6 @@
 [package]
 name = "rust-proxy"
-version = "26.1223.1015"
+version = "26.1224.1955"
 edition = "2024"
 description = "Lightweight L7 reverse proxy daemon with native ACME, dynamic nftables orchestration, and a web admin UI"
 license = "AGPL-3.0-only OR LicenseRef-Commercial"
@@ -39,7 +39,7 @@ toml = "0.8"
 # Server settings page: edits config.toml in place, keeping comments and layout.
 toml_edit = "0.22"
 
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "chrono", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "migrate", "macros"] }
 arc-swap = "1"
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
